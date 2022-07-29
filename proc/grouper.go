@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"strings"
 	"time"
 
 	seq "github.com/ncabatoff/go-seq/seq"
@@ -158,13 +159,14 @@ func (g *Grouper) threads(gname string, tracked []ThreadUpdate) []Threads {
 	ret := make([]Threads, 0, len(tracked))
 	threads := make(map[string]Threads)
 
-	// First aggregate the thread metrics by thread name.
+	// Normalize before grouping so each exported thread label appears once.
 	for _, nc := range tracked {
-		curthr := threads[nc.ThreadName]
+		name := strings.ToValidUTF8(nc.ThreadName, "\uFFFD")
+		curthr := threads[name]
 		curthr.NumThreads++
 		curthr.Counts.Add(nc.Latest)
-		curthr.Name = nc.ThreadName
-		threads[nc.ThreadName] = curthr
+		curthr.Name = name
+		threads[name] = curthr
 	}
 
 	// Add any accumulated counts to what was just observed,
