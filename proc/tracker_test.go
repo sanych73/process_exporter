@@ -180,3 +180,86 @@ func TestTrackerThreads(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackerContextSwitches(t *testing.T) {
+	const (
+		pid       = 1
+		groupName = "g1"
+	)
+	counts := func(voluntary, nonvoluntary uint64) Counts {
+		return Counts{CtxSwitchVoluntary: voluntary, CtxSwitchNonvoluntary: nonvoluntary}
+	}
+	worker := func(tid int, start uint64, switches Counts) Thread {
+		return Thread{ThreadID: ThreadID(ID{tid, start}), ThreadName: "worker", Counts: switches}
+	}
+
+	scrapes := []struct {
+		name       string
+		start      uint64
+		numThreads int
+		leader     Counts
+		workers    []Thread
+		want       Counts
+	}{
+		{
+			name: "baseline", numThreads: 3, leader: counts(100, 20),
+			workers: []Thread{worker(2, 0, counts(10, 4)), worker(3, 0, counts(30, 8))},
+		},
+		{
+			name: "worker exits", numThreads: 2, leader: counts(103, 21),
+			workers: []Thread{worker(3, 0, counts(32, 11))}, want: counts(5, 4),
+		},
+		{
+			name: "leader alone", numThreads: 1, leader: counts(107, 23), want: counts(4, 2),
+		},
+		{
+			name: "new worker", numThreads: 2, leader: counts(110, 25),
+			workers: []Thread{worker(2, 1, counts(6, 1))}, want: counts(9, 3),
+		},
+		{
+			name: "incomplete thread snapshot", numThreads: 3, leader: counts(112, 26),
+			workers: []Thread{worker(3, 1, counts(9, 3))}, want: counts(11, 4),
+		},
+		{
+			name: "missing thread snapshot", numThreads: 3, leader: counts(114, 27), want: counts(2, 1),
+		},
+		{
+			name: "threads recovered", numThreads: 3, leader: counts(115, 28),
+			workers: []Thread{worker(2, 1, counts(8, 3)), worker(3, 1, counts(12, 5))}, want: counts(6, 5),
+		},
+		{
+			name: "counter reset", numThreads: 3, leader: counts(1, 29),
+			workers: []Thread{worker(2, 1, counts(1, 4)), worker(3, 1, counts(13, 6))}, want: counts(1, 3),
+		},
+		{
+			name: "PID reused by a new process", start: 2, numThreads: 2, leader: counts(40, 5),
+			workers: []Thread{worker(2, 2, counts(9, 3))}, want: counts(49, 8),
+		},
+	}
+
+	tr := NewTracker(newNamer(groupName), false, false, 0, false)
+	tr.firstUpdateAt = time.Unix(0, 0)
+	for _, scrape := range scrapes {
+		t.Run(scrape.name, func(t *testing.T) {
+			info := piinfo(pid, groupName, scrape.leader, Memory{}, Filedesc{1, 1}, scrape.numThreads)
+			info.ID, info.Static = newProcIDStatic(pid, 0, scrape.start, groupName, nil)
+			if len(scrape.workers) > 0 {
+				// The task status can be sampled later than the process status.
+				leader := Thread{ThreadID: ThreadID(info.ID), ThreadName: "leader", Counts: counts(500, 300)}
+				info.Threads = append([]Thread{leader}, scrape.workers...)
+			}
+
+			_, got, err := tr.Update(procInfoIter(info))
+			noerr(t, err)
+			if len(got) != 1 {
+				t.Fatalf("got %d updates, want 1", len(got))
+			}
+			if diff := cmp.Diff(Delta(scrape.want), got[0].Latest); diff != "" {
+				t.Errorf("context switch delta differs (-want +got):\n%s", diff)
+			}
+			if got, want := len(got[0].Threads), len(info.Threads); got != want {
+				t.Errorf("got %d thread updates, want %d", got, want)
+			}
+		})
+	}
+}

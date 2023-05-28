@@ -222,8 +222,9 @@ func (c Counts) Sub(c2 Counts) Delta {
 	c.WriteBytes -= c2.WriteBytes
 	c.MajorPageFaults -= c2.MajorPageFaults
 	c.MinorPageFaults -= c2.MinorPageFaults
-	c.CtxSwitchVoluntary -= c2.CtxSwitchVoluntary
-	c.CtxSwitchNonvoluntary -= c2.CtxSwitchNonvoluntary
+	// A counter reset establishes a new baseline without an unsigned spike.
+	c.CtxSwitchVoluntary = max(c.CtxSwitchVoluntary, c2.CtxSwitchVoluntary) - c2.CtxSwitchVoluntary
+	c.CtxSwitchNonvoluntary = max(c.CtxSwitchNonvoluntary, c2.CtxSwitchNonvoluntary) - c2.CtxSwitchNonvoluntary
 	return Delta(c)
 }
 
