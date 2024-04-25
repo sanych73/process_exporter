@@ -20,9 +20,10 @@ type (
 		// may be blacklisted such that they no longer get tracked by
 		// setting their value in the tracked map to nil.
 		tracked map[ID]*trackedProc
-		// procIds is a map from pid to ProcId.  This is a convenience
-		// to allow finding the Tracked entry of a parent process.
-		procIds map[int]ID
+		// procIds maps PIDs to process identities for ancestry and PID reuse checks.
+		procIds map[int]pidState
+		// scan identifies the current pass through the process list.
+		scan uint64
 		// firstUpdateAt is the time the first update was run. It allows to
 		// count first usage of a process started between two Update() calls
 		firstUpdateAt time.Time
@@ -35,6 +36,11 @@ type (
 		recheckTimeLimit time.Duration
 		username         map[int]string
 		debug            bool
+	}
+
+	pidState struct {
+		id              ID
+		lastIgnoredScan uint64
 	}
 
 	// Delta is an alias of Counts used to signal that its contents are not
@@ -149,7 +155,7 @@ func NewTracker(namer common.MatchNamer, trackChildren bool, recheck bool, reche
 	return &Tracker{
 		namer:            namer,
 		tracked:          make(map[ID]*trackedProc),
-		procIds:          make(map[int]ID),
+		procIds:          make(map[int]pidState),
 		trackChildren:    trackChildren,
 		recheck:          recheck,
 		recheckTimeLimit: recheckTimeLimit,
@@ -244,9 +250,10 @@ func (t *Tracker) handleProc(proc Proc, updateTime time.Time) (*IDInfo, CollectE
 		return nil, cerrs
 	}
 
-	// Do nothing if we're ignoring this proc.
+	// Mark ignored processes as seen without collecting their metrics.
 	last, known := t.tracked[procID]
 	if known && last == nil {
+		t.procIds[procID.Pid] = pidState{id: procID, lastIgnoredScan: t.scan}
 		return nil, cerrs
 	}
 
@@ -296,10 +303,10 @@ func (t *Tracker) handleProc(proc Proc, updateTime time.Time) (*IDInfo, CollectE
 		// Is this a new process with the same pid as one we already know?
 		// Then delete it from the known map, otherwise the cleanup in Update()
 		// will remove the ProcIds entry we're creating here.
-		if oldProcID, ok := t.procIds[procID.Pid]; ok {
-			delete(t.tracked, oldProcID)
+		if old, ok := t.procIds[procID.Pid]; ok {
+			delete(t.tracked, old.id)
 		}
-		t.procIds[procID.Pid] = procID
+		t.procIds[procID.Pid] = pidState{id: procID}
 	}
 	return newProc, cerrs
 }
@@ -311,6 +318,7 @@ func (t *Tracker) update(procs Iter) ([]IDInfo, CollectErrors, error) {
 	var newProcs []IDInfo
 	var colErrs CollectErrors
 	var now = time.Now()
+	t.scan++
 
 	for procs.Next() {
 		newProc, cerrs := t.handleProc(procs, now)
@@ -326,20 +334,17 @@ func (t *Tracker) update(procs Iter) ([]IDInfo, CollectErrors, error) {
 		return nil, colErrs, fmt.Errorf("Error reading procs: %v", err)
 	}
 
-	// Rather than allocating a new map each time to detect procs that have
-	// disappeared, we bump the last update time on those that are still
-	// present.  Then as a second pass we traverse the map looking for
-	// stale procs and removing them.
+	// Ignored processes record their presence without a metrics update.
 	for procID, pinfo := range t.tracked {
 		if pinfo == nil {
-			// TODO is this a bug? we're not tracking the proc so we don't see it go away so ProcIds
-			// and Tracked are leaking?
+			if t.procIds[procID.Pid].lastIgnoredScan == t.scan {
+				continue
+			}
+		} else if pinfo.lastUpdate == now {
 			continue
 		}
-		if pinfo.lastUpdate != now {
-			delete(t.tracked, procID)
-			delete(t.procIds, procID.Pid)
-		}
+		delete(t.tracked, procID)
+		delete(t.procIds, procID.Pid)
 	}
 
 	return newProcs, colErrs, nil
@@ -351,7 +356,7 @@ func (t *Tracker) update(procs Iter) ([]IDInfo, CollectErrors, error) {
 // ignore this one.
 func (t *Tracker) checkAncestry(idinfo IDInfo, newprocs map[ID]IDInfo) string {
 	ppid := idinfo.ParentPid
-	pProcID := t.procIds[ppid]
+	pProcID := t.procIds[ppid].id
 	if pProcID.Pid < 1 {
 		if t.debug {
 			log.Printf("ignoring unmatched proc with no matched parent: %+v", idinfo)
@@ -451,15 +456,16 @@ func (t *Tracker) Update(iter Iter) (CollectErrors, []Update, error) {
 		}
 	}
 
-	// Step 2: track any untracked new proc that should be tracked because its parent is tracked.
-	if t.trackChildren {
-		for _, idinfo := range untracked {
-			if _, ok := t.tracked[idinfo.ID]; ok {
-				// Already tracked or ignored in an earlier iteration
-				continue
-			}
-
+	// Step 2: resolve unmatched processes by ancestry or mark them ignored.
+	for _, idinfo := range untracked {
+		if _, ok := t.tracked[idinfo.ID]; ok {
+			// Already tracked or ignored in an earlier iteration
+			continue
+		}
+		if t.trackChildren {
 			t.checkAncestry(idinfo, untracked)
+		} else {
+			t.ignore(idinfo.ID, idinfo.Static.StartTime)
 		}
 	}
 
