@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -97,6 +98,30 @@ func TestReadFixture(t *testing.T) {
 	}
 	if diff := cmp.Diff(pii.Metrics, wantmetrics); diff != "" {
 		t.Errorf("metrics differs: (-got +want)\n%s", diff)
+	}
+}
+
+func TestReadUSS(t *testing.T) {
+	dir := t.TempDir()
+	writeProcFixture(t, dir, "1077936128")
+	const smaps = `00400000-00600000 ---p 00000000 00:00 0 [rollup]
+Private_Clean: 3 kB
+Private_Dirty: 5 kB
+`
+	noerr(t, os.WriteFile(filepath.Join(dir, "14804", "smaps_rollup"), []byte(smaps), 0o644))
+
+	fs, err := NewFS(dir, false)
+	noerr(t, err)
+	fs.GatherSMaps = true
+	procs := fs.AllProcs()
+	if !procs.Next() {
+		t.Fatal("no procs in fixture")
+	}
+	metrics, _, err := procs.GetMetrics()
+	noerr(t, err)
+	noerr(t, procs.Close())
+	if got, want := metrics.Memory.USSBytes, uint64(8*1024); got != want {
+		t.Errorf("USSBytes = %d, want %d", got, want)
 	}
 }
 
