@@ -54,12 +54,12 @@ as a different group name.
 -threads (default:true) means that metrics will be broken down by thread name
 as well as group name.
 
--recheck (default:false) means that on each scrape the process names are
-re-evaluated. This is disabled by default as an optimization, but since
-processes can choose to change their names, this may result in a process
-falling into the wrong group if we happen to see it for the first time before
-it's assumed its proper name. You can use -recheck-with-time-limit to enable this
-feature only for a specific duration after process starts.
+-recheck (default:false) re-evaluates process matches on each scrape, including
+processes already assigned to a group. With -children=true, processes without
+a direct match can inherit their ancestor's current group. A process without
+an eligible group stops contributing metrics until it matches again.
+Use -recheck-with-time-limit to limit this behavior to a duration after each
+process starts.
 
 -procnames is intended as a quick alternative to using a config file.  Details
 in the following section.
