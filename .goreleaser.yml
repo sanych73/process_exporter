@@ -1,5 +1,8 @@
+version: 2
+project_name: process-exporter
+
 builds:
-  - main: cmd/process-exporter/main.go
+  - main: ./cmd/process-exporter
     binary: process-exporter
     ldflags:
       - -s -w
@@ -27,8 +30,8 @@ archives:
 checksum:
   name_template: checksums.txt
 nfpms:
-  - homepage: https://github.com/ncabatoff/process-exporter
-    maintainer: nick.cabatoff+procexp@gmail.com
+  - homepage: https://github.com/sanych73/process_exporter
+    maintainer: Alexander <47267460+sanych73@users.noreply.github.com>
     description: Prometheus exporter to report on processes running
     license: MIT
     formats:
@@ -50,8 +53,4 @@ nfpms:
       postremove: "packaging/scripts/postremove.sh"
       preremove: "packaging/scripts/preremove.sh"
 release:
-  github:
-    owner: ncabatoff
-    name: process-exporter
-  draft: false
-  prerelease: true
+  prerelease: auto

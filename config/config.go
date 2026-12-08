@@ -11,7 +11,7 @@ import (
 	"text/template"
 	"time"
 
-	common "github.com/ncabatoff/process-exporter"
+	common "github.com/sanych73/process_exporter"
 	"gopkg.in/yaml.v2"
 )
 

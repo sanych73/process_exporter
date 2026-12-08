@@ -4,9 +4,9 @@ import (
 	"log"
 	"time"
 
-	common "github.com/ncabatoff/process-exporter"
-	"github.com/ncabatoff/process-exporter/proc"
 	"github.com/prometheus/client_golang/prometheus"
+	common "github.com/sanych73/process_exporter"
+	"github.com/sanych73/process_exporter/proc"
 )
 
 var (

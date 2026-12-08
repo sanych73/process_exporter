@@ -1,11 +1,13 @@
 # process-exporter
 Prometheus exporter that mines /proc to report on selected processes.
 
-[release]: https://github.com/ncabatoff/process-exporter/releases/latest
+This project is maintained as a fork of [ncabatoff/process-exporter](https://github.com/ncabatoff/process-exporter).
 
-[![Release](https://img.shields.io/github/release/ncabatoff/process-exporter.svg?style=flat-square")][release]
-[![Powered By: GoReleaser](https://img.shields.io/badge/powered%20by-goreleaser-green.svg?branch=master)](https://github.com/goreleaser)
-![Build](https://github.com/ncabatoff/process-exporter/actions/workflows/build.yml/badge.svg)
+[release]: https://github.com/sanych73/process_exporter/releases
+[container]: https://github.com/sanych73/process_exporter/pkgs/container/process-exporter
+
+[![Release](https://img.shields.io/github/v/release/sanych73/process_exporter)][release]
+[![CI](https://github.com/sanych73/process_exporter/actions/workflows/build.yml/badge.svg?branch=dev)](https://github.com/sanych73/process_exporter/actions/workflows/build.yml)
 
 Some apps are impractical to instrument directly, either because you
 don't control the code or they're written in a language that isn't easy to
@@ -13,8 +15,12 @@ instrument with Prometheus.  We must instead resort to mining /proc.
 
 ## Installation
 
-Either grab a package for your OS from the [Releases][release] page, or
-install via [docker](https://hub.docker.com/r/ncabatoff/process-exporter/).
+Download a Linux package from [Releases][release] or use the [container image][container].
+With Go installed on Linux, you can also build from the latest stable tag.
+
+```sh
+go install github.com/sanych73/process_exporter/cmd/process-exporter@latest
+```
 
 ## Running
 
@@ -27,8 +33,7 @@ Usage:
 or via docker:
 
 ```
-  docker run -d --rm -p 9256:9256 --privileged -v /proc:/host/proc -v `pwd`:/config ncabatoff/process-exporter --procfs /host/proc -config.path /config/filename.yml
-
+  docker run -d --rm -p 9256:9256 --privileged -v /proc:/host/proc -v "$PWD:/config" ghcr.io/sanych73/process-exporter:latest --procfs /host/proc -config.path /config/filename.yml
 ```
 
 Important options (run process-exporter --help for full list):
@@ -377,7 +382,7 @@ An example Grafana dashboard to view the metrics is available at https://grafana
 
 ## Building
 
-Requires Go 1.21 (at least) installed.
+Build and run the tests on Linux with GNU Make and the Go toolchain listed in `go.mod`.
 ```
 make
 ```
