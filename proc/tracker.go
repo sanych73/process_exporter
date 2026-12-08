@@ -42,11 +42,11 @@ type (
 	Delta Counts
 
 	trackedThread struct {
-		name       string
-		accum      Counts
-		latest     Delta
-		lastUpdate time.Time
-		wchan      string
+		name   string
+		accum  Counts
+		latest Delta
+		sample uint64
+		wchan  string
 	}
 
 	// trackedProc accumulates metrics for a process, as well as
@@ -60,8 +60,9 @@ type (
 		// lastaccum is the increment to the counters seen in the last update.
 		lastaccum Delta
 		// groupName is the tag for this proc given by the namer.
-		groupName string
-		threads   map[ThreadID]trackedThread
+		groupName    string
+		threadSample uint64
+		threads      map[ThreadID]trackedThread
 	}
 
 	// ThreadUpdate describes what's changed for a thread since the last cycle.
@@ -131,6 +132,9 @@ func (tp *trackedProc) getUpdate() Update {
 	}
 	if len(tp.threads) > 1 {
 		for _, tt := range tp.threads {
+			if tt.sample != tp.threadSample {
+				continue
+			}
 			u.Threads = append(u.Threads, ThreadUpdate{tt.name, tt.latest})
 			if tt.wchan != "" {
 				u.Wchans[tt.wchan]++
@@ -155,23 +159,12 @@ func NewTracker(namer common.MatchNamer, trackChildren bool, recheck bool, reche
 }
 
 func (t *Tracker) track(groupName string, idinfo IDInfo) {
-	tproc := trackedProc{
-		groupName: groupName,
-		static:    idinfo.Static,
-		metrics:   idinfo.Metrics,
-	}
-	if len(idinfo.Threads) > 0 {
-		tproc.threads = make(map[ThreadID]trackedThread)
-		for _, thr := range idinfo.Threads {
-			tproc.threads[thr.ThreadID] = trackedThread{
-				thr.ThreadName, thr.Counts, Delta{}, time.Time{}, thr.Wchan}
-		}
-	}
+	tproc := trackedProc{groupName: groupName, static: idinfo.Static}
+	tproc.update(idinfo.Pid, idinfo.Metrics, time.Time{}, idinfo.Threads)
 
-	// If the process started while Tracker was running, all current counter happened
-	// between the last Update() and the current Update() and should be counted.
-	if idinfo.StartTime.After(t.firstUpdateAt) {
-		tproc.lastaccum = Delta(tproc.metrics.Counts)
+	// Processes already running when tracking began establish a baseline.
+	if !idinfo.StartTime.After(t.firstUpdateAt) {
+		tproc.lastaccum = Delta{}
 	}
 
 	t.tracked[idinfo.ID] = &tproc
@@ -192,30 +185,47 @@ func (t *Tracker) ignore(id ID, startTime time.Time) {
 	t.tracked[id] = nil
 }
 
-func (tp *trackedProc) update(metrics Metrics, now time.Time, cerrs *CollectErrors, threads []Thread) {
-	// newcounts: resource consumption since last cycle
-	newcounts := metrics.Counts
-	tp.lastaccum = newcounts.Sub(tp.metrics.Counts)
+func (tp *trackedProc) update(pid int, metrics Metrics, now time.Time, threads []Thread) {
+	tp.lastaccum = metrics.Counts.Sub(tp.metrics.Counts)
 	tp.metrics = metrics
 	tp.lastUpdate = now
-	if len(threads) > 1 {
-		if tp.threads == nil {
-			tp.threads = make(map[ThreadID]trackedThread)
+
+	previousThreadSample := tp.threadSample
+	tp.threadSample++
+
+	if len(threads) < 2 {
+		if metrics.NumThreads <= 1 {
+			tp.threads = nil
 		}
-		for _, thr := range threads {
-			tt := trackedThread{thr.ThreadName, thr.Counts, Delta{}, now, thr.Wchan}
-			if old, ok := tp.threads[thr.ThreadID]; ok {
-				tt.latest, tt.accum = thr.Counts.Sub(old.accum), thr.Counts
+		return
+	}
+	if tp.threads == nil {
+		tp.threads = make(map[ThreadID]trackedThread)
+	}
+	for _, thr := range threads {
+		tt := trackedThread{thr.ThreadName, thr.Counts, Delta{}, tp.threadSample, thr.Wchan}
+		delta := Delta(thr.Counts)
+		if old, ok := tp.threads[thr.ThreadID]; ok {
+			delta = thr.Counts.Sub(old.accum)
+			if old.sample == previousThreadSample {
+				tt.latest = delta
 			}
-			tp.threads[thr.ThreadID] = tt
 		}
+		// The process status already supplied the thread group leader's counters.
+		if thr.ThreadID.Pid != pid {
+			tp.lastaccum.CtxSwitchVoluntary += delta.CtxSwitchVoluntary
+			tp.lastaccum.CtxSwitchNonvoluntary += delta.CtxSwitchNonvoluntary
+		}
+		tp.threads[thr.ThreadID] = tt
+	}
+
+	// Keep baselines for threads that an incomplete snapshot may have skipped.
+	if uint64(len(threads)) == metrics.NumThreads {
 		for id, tt := range tp.threads {
-			if tt.lastUpdate != now {
+			if tt.sample != tp.threadSample {
 				delete(tp.threads, id)
 			}
 		}
-	} else {
-		tp.threads = nil
 	}
 }
 
@@ -263,18 +273,13 @@ func (t *Tracker) handleProc(proc Proc, updateTime time.Time) (*IDInfo, CollectE
 	}
 	cerrs.Partial += softerrors
 
-	if len(threads) > 0 {
-		metrics.Counts.CtxSwitchNonvoluntary, metrics.Counts.CtxSwitchVoluntary = 0, 0
-		for _, thread := range threads {
-			metrics.Counts.CtxSwitchNonvoluntary += thread.Counts.CtxSwitchNonvoluntary
-			metrics.Counts.CtxSwitchVoluntary += thread.Counts.CtxSwitchVoluntary
-			metrics.States.Add(thread.States)
-		}
+	for _, thread := range threads {
+		metrics.States.Add(thread.States)
 	}
 
 	var newProc *IDInfo
 	if known {
-		last.update(metrics, updateTime, &cerrs, threads)
+		last.update(procID.Pid, metrics, updateTime, threads)
 	} else {
 		static, err := proc.GetStatic()
 		if err != nil {
