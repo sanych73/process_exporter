@@ -51,9 +51,27 @@ jobs:
         with:
           version: v2.20.5
           args: release --snapshot --clean
-      - name: Smoke test the container and verify its license
+      - name: Check license notices for the release binaries
+        shell: bash
+        run: |
+          python3 -c 'from pathlib import Path; assert Path("LICENSE").read_bytes() in Path("THIRD_PARTY_NOTICES").read_bytes()'
+          for binary in dist/process_exporter_linux_*/process_exporter; do
+            metadata=$(go version -m "$binary")
+            toolchain=$(awk 'NR == 1 {print $NF}' <<< "$metadata")
+            grep -Fxq "Go toolchain: $toolchain" THIRD_PARTY_NOTICES
+            while read -r module version; do
+              if ! grep -Fxq "Module: $module $version" THIRD_PARTY_NOTICES; then
+                echo "Missing license notices for $module $version"
+                exit 1
+              fi
+            done < <(awk '$1 == "dep" {print $2, $3}' <<< "$metadata")
+          done
+      - name: Smoke test the container and verify its license notices
+        shell: bash
         run: |
           make docker DOCKER_IMAGE_NAME=process_exporter TAG_VERSION=ci
           container=$(docker create process_exporter:ci)
           trap 'docker rm "$container" >/dev/null' EXIT
-          docker cp "$container:/usr/share/licenses/process_exporter/LICENSE" - | tar -xO | cmp LICENSE -
+          for notice in LICENSE THIRD_PARTY_NOTICES; do
+            docker cp "$container:/usr/share/licenses/process_exporter/$notice" - | tar -xO | cmp "$notice" -
+          done

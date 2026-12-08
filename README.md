@@ -2,6 +2,7 @@
 Prometheus exporter that mines /proc to report on selected processes.
 
 This project is maintained as a fork of [ncabatoff/process-exporter](https://github.com/ncabatoff/process-exporter) and distributed under the [MIT License](LICENSE).
+The Linux packages, archives, and container image include the [distribution license notices](THIRD_PARTY_NOTICES) for Go and the linked libraries.
 
 [release]: https://github.com/sanych73/process_exporter/releases
 [container]: https://github.com/sanych73/process_exporter/pkgs/container/process_exporter

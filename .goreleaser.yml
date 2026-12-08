@@ -27,13 +27,14 @@ builds:
 archives:
   - name_template: "{{ .ProjectName }}-{{ .Version }}.{{ .Os }}-{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}"
     wrap_in_directory: true
+    files: ['license*', 'LICENSE*', 'readme*', 'README*', 'changelog*', 'CHANGELOG*', THIRD_PARTY_NOTICES]
 checksum:
   name_template: checksums.txt
 nfpms:
   - homepage: https://github.com/sanych73/process_exporter
     maintainer: Alexander <47267460+sanych73@users.noreply.github.com>
     description: Prometheus exporter to report on processes running
-    license: MIT
+    license: MIT AND Apache-2.0 AND BSD-3-Clause
     formats:
       - deb
       - rpm
@@ -51,11 +52,15 @@ nfpms:
       - src: packaging/default/process_exporter
         dst: /etc/default/process_exporter
         type: config
-      - src: LICENSE
+      - src: THIRD_PARTY_NOTICES
         dst: /usr/share/doc/{{ .PackageName }}/copyright
         packager: deb
       - src: LICENSE
         dst: /usr/share/licenses/{{ .PackageName }}/LICENSE
+        type: license
+        packager: rpm
+      - src: THIRD_PARTY_NOTICES
+        dst: /usr/share/licenses/{{ .PackageName }}/THIRD_PARTY_NOTICES
         type: license
         packager: rpm
 
