@@ -1,2 +1,2 @@
-systemctl stop process-exporter.service
-systemctl disable process-exporter.service
+systemctl stop process_exporter.service
+systemctl disable process_exporter.service

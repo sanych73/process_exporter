@@ -20,7 +20,7 @@ var start = time.Now().Unix() - 1
 
 func main() {
 	var (
-		flagProcessExporter = flag.String("process-exporter", "./process-exporter", "path to process-exporter")
+		flagProcessExporter = flag.String("process-exporter", "./process_exporter", "path to the process_exporter binary")
 		flagLoadGenerator   = flag.String("load-generator", "./load-generator", "path to load-generator")
 		flagAttempts        = flag.Int("attempts", 3, "try this many times before returning failure")
 		flagWriteSizeBytes  = flag.Int("write-size-bytes", 1024*1024, "how many bytes to write each cycle")
@@ -47,7 +47,7 @@ func main() {
 			"-procnames", comm, "-threads=true")
 		out, err := cmdpe.Output()
 		if err != nil {
-			log.Fatalf("Error launching process-exporter %q: %v", *flagProcessExporter, err)
+			log.Fatalf("Error launching process_exporter %q: %v", *flagProcessExporter, err)
 		}
 		log.Println(string(out))
 

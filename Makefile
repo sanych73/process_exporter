@@ -2,7 +2,7 @@ pkgs          = $(shell go list ./...)
 
 PREFIX                  ?= $(shell pwd)
 BIN_DIR                 ?= $(shell pwd)
-DOCKER_IMAGE_NAME       ?= ghcr.io/sanych73/process-exporter
+DOCKER_IMAGE_NAME       ?= ghcr.io/sanych73/process_exporter
 GO_IMAGE                ?= golang:$(shell sed -n 's/^toolchain go//p' go.mod)
 
 BRANCH      ?= $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
@@ -18,7 +18,7 @@ VERSION_LDFLAGS := \
   -X github.com/prometheus/common/version.Revision=$(REVISION) \
   -X main.version=$(TAG_VERSION)
 
-SMOKE_TEST = -config.path packaging/conf/all.yaml -once-to-stdout-delay 1s |grep -q 'namedprocess_namegroup_memory_bytes{groupname="process-exporte",memtype="virtual"}'
+SMOKE_TEST = -config.path packaging/conf/all.yaml -once-to-stdout-delay 1s |grep -q 'namedprocess_namegroup_memory_bytes{groupname="process_exporte",memtype="virtual"}'
 
 all: format vet test build smoke
 
@@ -40,21 +40,21 @@ vet:
 
 build:
 	@echo ">> building code"
-	cd cmd/process-exporter; CGO_ENABLED=0 go build -ldflags "$(VERSION_LDFLAGS)" -o ../../process-exporter -a -tags netgo
+	cd cmd/process_exporter; CGO_ENABLED=0 go build -ldflags "$(VERSION_LDFLAGS)" -o ../../process_exporter -a -tags netgo
 
 smoke:
-	@echo ">> smoke testing process-exporter"
-	./process-exporter $(SMOKE_TEST)
+	@echo ">> smoke testing process_exporter"
+	./process_exporter $(SMOKE_TEST)
 
 integ:
-	@echo ">> integration testing process-exporter"
+	@echo ">> integration testing process_exporter"
 	go build -o integration-tester cmd/integration-tester/main.go
 	go build -o load-generator cmd/load-generator/main.go
 	./integration-tester -write-size-bytes 65536
 
 install:
 	@echo ">> installing binary"
-	cd cmd/process-exporter; CGO_ENABLED=0 go install -a -tags netgo
+	cd cmd/process_exporter; CGO_ENABLED=0 go install -a -tags netgo
 
 docker:
 	@echo ">> building docker image"

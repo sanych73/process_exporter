@@ -1,9 +1,9 @@
 version: 2
-project_name: process-exporter
+project_name: process_exporter
 
 builds:
-  - main: ./cmd/process-exporter
-    binary: process-exporter
+  - main: ./cmd/process_exporter
+    binary: process_exporter
     ldflags:
       - -s -w
       - -X github.com/prometheus/common/version.BuildDate={{.Date}}
@@ -25,7 +25,7 @@ builds:
       - 6
       - 7
 archives:
-  - name_template: "process-exporter-{{ .Version }}.{{ .Os }}-{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}"
+  - name_template: "{{ .ProjectName }}-{{ .Version }}.{{ .Os }}-{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}"
     wrap_in_directory: true
 checksum:
   name_template: checksums.txt
@@ -37,15 +37,19 @@ nfpms:
     formats:
       - deb
       - rpm
+    overrides:
+      deb:
+        # Debian package names cannot contain underscores.
+        package_name: process-exporter
     bindir: /usr/bin
     contents:
-      - src: packaging/process-exporter.service
-        dst: /lib/systemd/system/process-exporter.service
+      - src: packaging/process_exporter.service
+        dst: /lib/systemd/system/process_exporter.service
       - src: packaging/conf/all.yaml
-        dst: /etc/process-exporter/all.yaml
+        dst: /etc/process_exporter/all.yaml
         type: config
-      - src: packaging/default/process-exporter
-        dst: /etc/default/process-exporter
+      - src: packaging/default/process_exporter
+        dst: /etc/default/process_exporter
         type: config
 
     scripts:
