@@ -37,4 +37,9 @@ jobs:
         with:
           version: v2.20.5
           args: release --snapshot --clean
-      - run: make docker
+      - name: Smoke test the container and verify its license
+        run: |
+          make docker DOCKER_IMAGE_NAME=process_exporter TAG_VERSION=ci
+          container=$(docker create process_exporter:ci)
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/usr/share/licenses/process_exporter/LICENSE" - | tar -xO | cmp LICENSE -

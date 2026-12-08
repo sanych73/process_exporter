@@ -1,7 +1,7 @@
 # process_exporter
 Prometheus exporter that mines /proc to report on selected processes.
 
-This project is maintained as a fork of [ncabatoff/process-exporter](https://github.com/ncabatoff/process-exporter).
+This project is maintained as a fork of [ncabatoff/process-exporter](https://github.com/ncabatoff/process-exporter) and distributed under the [MIT License](LICENSE).
 
 [release]: https://github.com/sanych73/process_exporter/releases
 [container]: https://github.com/sanych73/process_exporter/pkgs/container/process_exporter
@@ -16,7 +16,8 @@ instrument with Prometheus.  We must instead resort to mining /proc.
 ## Installation
 
 Download a Linux package from [Releases][release] or use the [container image][container].
-With Go installed on Linux, you can also build from the latest stable tag.
+With Go installed on Linux, you can also build from the Go module.
+Before the first version tag, `@latest` resolves to the default branch.
 
 ```sh
 go install github.com/sanych73/process_exporter/cmd/process_exporter@latest
