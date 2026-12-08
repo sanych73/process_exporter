@@ -116,7 +116,7 @@ processes.  The optional `name` tag defines a template to use to name
 matching processes; if not specified, `name` defaults to `{{.ExeBase}}`.
 
 Template variables available:
-- `{{.Comm}}` contains the basename of the original executable, i.e. 2nd field in `/proc/<pid>/stat`
+- `{{.Comm}}` contains the Linux task name from the second field of `/proc/<pid>/stat`.
 - `{{.ExeBase}}` contains the basename of the executable
 - `{{.ExeFull}}` contains the fully qualified path of the executable
 - `{{.Username}}` contains the username of the effective user
@@ -141,6 +141,11 @@ selector is a list of strings to match against a process's `comm`, `argv[0]`,
 or in the case of `cmdline`, a regexp to apply to the command line.  The cmdline
 regexp uses the [Go syntax](https://golang.org/pkg/regexp).
 
+A process can change its `comm` and command-line argument values. Use these
+selectors to group processes for monitoring.
+[`proc_pid_comm(5)`](https://man7.org/linux/man-pages/man5/proc_pid_comm.5.html)
+· [`proc_pid_cmdline(5)`](https://man7.org/linux/man-pages/man5/proc_pid_cmdline.5.html)
+
 For `comm` and `exe`, the list of strings is an OR, meaning any process
 matching any of the strings will be added to the item's group.
 
@@ -156,8 +161,7 @@ match.
 
 process_names:
   # comm is the second field of /proc/<pid>/stat minus parens.
-  # It is the base executable name, truncated at 15 chars.
-  # It cannot be modified by the program, unlike exe.
+  # For userspace processes, Linux truncates the name to 15 bytes.
   - comm:
     - bash
 
@@ -198,9 +202,8 @@ process_names:
 ### Using -procnames/-namemapping instead of config.path
 
 Every name in the procnames list becomes a process group. The default name of
-a process is the value found in the second field of /proc/<pid>/stat
-("comm"), which is truncated at 15 chars.  Usually this is the same as the
-name of the executable.
+a process is its `comm` value, the second field of `/proc/<pid>/stat`.
+It usually starts as the executable basename.
 
 If -namemapping isn't provided, every process with a comm value present
 in -procnames is assigned to a group based on that name, and any other
@@ -385,7 +388,8 @@ minimal: each time a scrape occurs, it will parse of /proc/$pid/stat and
 
 ## Dashboards
 
-An example Grafana dashboard to view the metrics is available at https://grafana.net/dashboards/249
+The [Named processes Grafana dashboard](https://grafana.com/grafana/dashboards/249-named-processes/)
+shows how to visualize the exported metrics.
 
 ## Building
 
