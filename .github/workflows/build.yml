@@ -21,6 +21,20 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make style vet test build smoke integ
+      - name: Scrape metrics from the HTTP server
+        run: |
+          work=$(mktemp -d)
+          printf '%s\n' 'http_server_config:' '  headers:' '    X-Frame-Options: deny' > "$work/web.yml"
+          ./process_exporter -config.path packaging/conf/all.yaml \
+            -web.config.file "$work/web.yml" -web.listen-address 127.0.0.1:9256 \
+            -web.telemetry-path /custom-metrics &
+          exporter_pid=$!
+          trap 'kill "$exporter_pid" 2>/dev/null || true' EXIT
+          curl --retry 5 --retry-connrefused --max-time 10 --fail --silent --show-error \
+            --dump-header "$work/headers" --output "$work/metrics" http://127.0.0.1:9256/custom-metrics
+          grep -iq '^x-frame-options: deny' "$work/headers"
+          grep -q '^namedprocess_namegroup_num_procs{' "$work/metrics"
+          grep -q '^process_exporter_build_info{' "$work/metrics"
 
   packaging:
     name: Release and container builds
