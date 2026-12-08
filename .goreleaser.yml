@@ -51,6 +51,13 @@ nfpms:
       - src: packaging/default/process_exporter
         dst: /etc/default/process_exporter
         type: config
+      - src: LICENSE
+        dst: /usr/share/doc/{{ .PackageName }}/copyright
+        packager: deb
+      - src: LICENSE
+        dst: /usr/share/licenses/{{ .PackageName }}/LICENSE
+        type: license
+        packager: rpm
 
     scripts:
       postinstall: "packaging/scripts/postinstall.sh"
