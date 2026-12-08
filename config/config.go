@@ -12,7 +12,7 @@ import (
 	"time"
 
 	common "github.com/sanych73/process_exporter"
-	"gopkg.in/yaml.v2"
+	"go.yaml.in/yaml/v2"
 )
 
 type (
