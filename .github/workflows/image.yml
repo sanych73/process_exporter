@@ -37,3 +37,18 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - name: Smoke test the published container and verify its license notices
+        shell: bash
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          read -r image <<< "$IMAGE_TAGS"
+          container=$(docker create --platform linux/amd64 \
+            -v "$PWD/packaging/conf:/packaging/conf:ro" "$image" \
+            -config.path /packaging/conf/all.yaml -once-to-stdout-delay 1s)
+          trap 'docker rm "$container" >/dev/null' EXIT
+          metrics=$(docker start --attach "$container")
+          grep -q 'namedprocess_namegroup_memory_bytes{groupname="process_exporte",memtype="virtual"}' <<< "$metrics"
+          for notice in LICENSE THIRD_PARTY_NOTICES; do
+            docker cp "$container:/usr/share/licenses/process_exporter/$notice" - | tar -xO | cmp "$notice" -
+          done

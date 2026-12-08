@@ -25,3 +25,18 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check license notices for the release binaries
+        shell: bash
+        run: |
+          python3 -c 'from pathlib import Path; assert Path("LICENSE").read_bytes() in Path("THIRD_PARTY_NOTICES").read_bytes()'
+          for binary in dist/process_exporter_linux_*/process_exporter; do
+            metadata=$(go version -m "$binary")
+            toolchain=$(awk 'NR == 1 {print $NF}' <<< "$metadata")
+            grep -Fxq "Go toolchain: $toolchain" THIRD_PARTY_NOTICES
+            while read -r module version; do
+              if ! grep -Fxq "Module: $module $version" THIRD_PARTY_NOTICES; then
+                echo "Missing license notices for $module $version"
+                exit 1
+              fi
+            done < <(awk '$1 == "dep" {print $2, $3}' <<< "$metadata")
+          done
