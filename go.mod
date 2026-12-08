@@ -1,8 +1,8 @@
-module github.com/ncabatoff/process-exporter
+module github.com/sanych73/process_exporter
 
 go 1.23.0
 
-toolchain go1.23.8
+toolchain go1.27.4
 
 require (
 	github.com/google/go-cmp v0.6.0

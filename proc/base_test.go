@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	common "github.com/ncabatoff/process-exporter"
+	common "github.com/sanych73/process_exporter"
 )
 
 type msi map[string]int
