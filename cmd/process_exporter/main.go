@@ -31,11 +31,11 @@ var version string
 
 func printManual() {
 	fmt.Print(`Usage:
-  process-exporter [options] -config.path filename.yml
+  process_exporter [options] -config.path filename.yml
 
 or 
 
-  process-exporter [options] -procnames name1,...,nameN [-namemapping k1,v1,...,kN,vN]
+  process_exporter [options] -procnames name1,...,nameN [-namemapping k1,v1,...,kN,vN]
 
 The recommended option is to use a config file, but for convenience and
 backwards compatibility the -procnames/-namemapping options exist as an
@@ -64,7 +64,7 @@ Command-line process selection (procnames/namemapping):
   the procnames list will be ignored.  Here's an example that I run on my home
   machine (Ubuntu Xenian):
 
-    process-exporter -namemapping "upstart,(--user)" \
+    process_exporter -namemapping "upstart,(--user)" \
       -procnames chromium-browse,bash,prometheus,prombench,gvim,upstart:-user
 
   Since it appears that upstart --user is the parent process of my X11 session,
@@ -190,7 +190,7 @@ func main() {
 	logger := promlog.New(promlogConfig)
 
 	if *showVersion {
-		fmt.Printf("%s\n", promVersion.Print("process-exporter"))
+		fmt.Printf("%s\n", promVersion.Print("process_exporter"))
 		os.Exit(0)
 	}
 

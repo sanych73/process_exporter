@@ -1,10 +1,10 @@
-# process-exporter
+# process_exporter
 Prometheus exporter that mines /proc to report on selected processes.
 
 This project is maintained as a fork of [ncabatoff/process-exporter](https://github.com/ncabatoff/process-exporter).
 
 [release]: https://github.com/sanych73/process_exporter/releases
-[container]: https://github.com/sanych73/process_exporter/pkgs/container/process-exporter
+[container]: https://github.com/sanych73/process_exporter/pkgs/container/process_exporter
 
 [![Release](https://img.shields.io/github/v/release/sanych73/process_exporter)][release]
 [![CI](https://github.com/sanych73/process_exporter/actions/workflows/build.yml/badge.svg?branch=dev)](https://github.com/sanych73/process_exporter/actions/workflows/build.yml)
@@ -19,24 +19,29 @@ Download a Linux package from [Releases][release] or use the [container image][c
 With Go installed on Linux, you can also build from the latest stable tag.
 
 ```sh
-go install github.com/sanych73/process_exporter/cmd/process-exporter@latest
+go install github.com/sanych73/process_exporter/cmd/process_exporter@latest
 ```
+
+The Linux packages install the `process_exporter.service` systemd unit,
+with startup flags in `/etc/default/process_exporter` and the default
+configuration in `/etc/process_exporter/all.yaml`. The Debian package is
+listed as `process-exporter`.
 
 ## Running
 
 Usage:
 
 ```
-  process-exporter [options] -config.path filename.yml
+  process_exporter [options] -config.path filename.yml
 ```
 
 or via docker:
 
 ```
-  docker run -d --rm -p 9256:9256 --privileged -v /proc:/host/proc -v "$PWD:/config" ghcr.io/sanych73/process-exporter:latest --procfs /host/proc -config.path /config/filename.yml
+  docker run -d --rm -p 9256:9256 --privileged -v /proc:/host/proc -v "$PWD:/config" ghcr.io/sanych73/process_exporter:latest --procfs /host/proc -config.path /config/filename.yml
 ```
 
-Important options (run process-exporter --help for full list):
+Important options (run `process_exporter --help` for the full list):
 
 -children (default:true) makes it so that any process that otherwise
 isn't part of its own group becomes part of the first group found (if any) when
@@ -164,7 +169,7 @@ process_names:
   # Each must match, and any captures are added to the .Matches map.
   - name: "{{.ExeFull}}:{{.Matches.Cfgfile}}"
     exe:
-    - /usr/local/bin/process-exporter
+    - /usr/local/bin/process_exporter
     cmdline:
     - -config.path\s+(?P<Cfgfile>\S+)
 
@@ -211,8 +216,8 @@ the procnames list will be ignored. On a Ubuntu Xenian machine being used as
 a workstation, here's a good way of tracking resource usage for a few
 different key user apps:
 
-  process-exporter -namemapping "upstart,(--user)" \
-    -procnames chromium-browse,bash,gvim,prometheus,process-exporter,upstart:-user
+  process_exporter -namemapping "upstart,(--user)" \
+    -procnames chromium-browse,bash,gvim,prometheus,process_exporter,upstart:-user
 
 Since upstart --user is the parent process of the X11 session, this will
 make all apps started by the user fall into the group named "upstart:-user",
@@ -220,7 +225,7 @@ unless they're one of the others named explicitly with -procnames, like gvim.
 
 ## Group Metrics
 
-There's no meaningful way to name a process that will only ever name a single process, so process-exporter assumes that every metric will be attached
+There's no meaningful way to name a process that will only ever name a single process, so process_exporter assumes that every metric will be attached
 to a group of processes - not a
 [process group](https://en.wikipedia.org/wiki/Process_group) in the technical
 sense, just one or more processes that meet a configuration's specification
@@ -246,7 +251,7 @@ says
 
 but I would take it with a grain of salt.
 
-As `/proc/[pid]/io` are set by the kernel as read only to the process' user (see #137), to get these values you should run `process-exporter` either as that user or as `root`. Otherwise, we can't read these values and you'll get a constant 0 in the metric.
+As `/proc/[pid]/io` are set by the kernel as read only to the process' user (see #137), to get these values you should run `process_exporter` either as that user or as `root`. Otherwise, we can't read these values and you'll get a constant 0 in the metric.
 
 ### write_bytes_total counter
 
@@ -367,12 +372,12 @@ Same as context_switches_total, but broken down per-thread subgroup.
 
 ## Instrumentation cost
 
-process-exporter will consume CPU in proportion to the number of processes in
+process_exporter will consume CPU in proportion to the number of processes in
 the system and the rate at which new ones are created.  The most expensive
 parts - applying regexps and executing templates - are only applied once per
 process seen, unless the command-line option -recheck is provided.
 
-If you have mostly long-running processes process-exporter overhead should be
+If you have mostly long-running processes process_exporter overhead should be
 minimal: each time a scrape occurs, it will parse of /proc/$pid/stat and
 /proc/$pid/cmdline for every process being monitored and add a few numbers.
 
@@ -399,7 +404,7 @@ tls_server_config:
 ```
 Running
 ```
-$ ./process-exporter -web.config.file web-config.yml &
+$ ./process_exporter -web.config.file web-config.yml &
 $ curl -sk https://localhost:9256/metrics | grep process
 
 # HELP namedprocess_scrape_errors general scrape errors: no proc metrics collected during a cycle
