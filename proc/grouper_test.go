@@ -274,3 +274,30 @@ func TestGrouperThreads(t *testing.T) {
 		}
 	}
 }
+
+func TestGrouperNormalizesThreadNames(t *testing.T) {
+	const (
+		groupName      = "workers"
+		normalizedName = "worker\uFFFD"
+		validName      = "worker\u00e9"
+	)
+
+	gr := NewGrouper(newNamer(groupName), false, true, false, 0, false, false)
+	opts := cmpopts.SortSlices(lessThreads)
+	for _, cpuTime := range []float64{0, 1, 2} {
+		threadCounts := Counts{CPUUserTime: cpuTime}
+		proc := piinfot(1, groupName, Counts{}, Memory{}, Filedesc{1, 1}, []Thread{
+			{ThreadID: ThreadID(ID{1, 0}), ThreadName: "worker\xff", Counts: threadCounts},
+			{ThreadID: ThreadID(ID{2, 0}), ThreadName: normalizedName, Counts: threadCounts},
+			{ThreadID: ThreadID(ID{3, 0}), ThreadName: validName, Counts: threadCounts},
+		})
+		got := rungroup(t, gr, procInfoIter(proc))[groupName].Threads
+		want := []Threads{
+			{Name: normalizedName, NumThreads: 2, Counts: Counts{CPUUserTime: 2 * cpuTime}},
+			{Name: validName, NumThreads: 1, Counts: threadCounts},
+		}
+		if diff := cmp.Diff(want, got, opts); diff != "" {
+			t.Errorf("scrape %v: threads differ (-want +got):\n%s", cpuTime, diff)
+		}
+	}
+}
