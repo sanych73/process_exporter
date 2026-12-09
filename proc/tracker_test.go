@@ -263,3 +263,84 @@ func TestTrackerContextSwitches(t *testing.T) {
 		})
 	}
 }
+
+type countingProcIter struct {
+	Iter
+	metricReads int
+	threadReads int
+}
+
+func (it *countingProcIter) GetMetrics() (Metrics, int, error) {
+	it.metricReads++
+	return it.Iter.GetMetrics()
+}
+
+func (it *countingProcIter) GetThreads() ([]Thread, error) {
+	it.threadReads++
+	return it.Iter.GetThreads()
+}
+
+func TestTrackerIgnoresUnmatchedWithoutChildren(t *testing.T) {
+	tr := NewTracker(newNamer("matched"), false, false, 0, false)
+	scrape := func(wantReads, wantUpdates int, infos ...IDInfo) {
+		t.Helper()
+		iter := &countingProcIter{Iter: procInfoIter(infos...)}
+		_, updates, err := tr.Update(iter)
+		noerr(t, err)
+		if iter.metricReads != wantReads || iter.threadReads != wantReads {
+			t.Errorf("read metrics %d times and threads %d times, want %d each", iter.metricReads, iter.threadReads, wantReads)
+		}
+		if len(updates) != wantUpdates {
+			t.Errorf("got %d updates, want %d", len(updates), wantUpdates)
+		}
+	}
+
+	parent := newProcStart(1, "matched", 1)
+	exited := newProcParent(2, "unmatched child", parent.Pid)
+	reused := newProcStart(3, "unmatched", 1)
+	scrape(3, 1, parent, exited, reused)
+	scrape(1, 1, parent, exited, reused)
+
+	replacement := newProcStart(reused.Pid, "matched", 2)
+	scrape(2, 2, parent, replacement)
+	for _, id := range []ID{exited.ID, reused.ID} {
+		if _, ok := tr.tracked[id]; ok {
+			t.Errorf("cached ignore entry still exists for %+v", id)
+		}
+	}
+	if _, ok := tr.procIds[exited.Pid]; ok {
+		t.Errorf("PID index still contains exited process %d", exited.Pid)
+	}
+	if got := tr.procIds[reused.Pid].id; got != replacement.ID {
+		t.Errorf("PID index has %+v, want %+v", got, replacement.ID)
+	}
+}
+
+func TestTrackerRechecksUnmatchedWithoutChildren(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		limit     time.Duration
+		start     time.Time
+		wantReads int
+	}{
+		{name: "unlimited", start: time.Unix(1, 0), wantReads: 1},
+		{name: "inside time limit", limit: time.Hour, start: time.Now(), wantReads: 1},
+		{name: "after time limit", limit: time.Hour, start: time.Unix(1, 0), wantReads: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := NewTracker(newNamer("matched"), false, true, tc.limit, false)
+			info := newProcStart(1, "unmatched", 1)
+			info.Static.StartTime = tc.start
+			_, _, err := tr.Update(procInfoIter(info))
+			noerr(t, err)
+
+			info.Static.Name = "matched"
+			iter := &countingProcIter{Iter: procInfoIter(info)}
+			_, updates, err := tr.Update(iter)
+			noerr(t, err)
+			if iter.metricReads != tc.wantReads || len(updates) != tc.wantReads {
+				t.Errorf("got %d metric reads and %d updates, want %d each", iter.metricReads, len(updates), tc.wantReads)
+			}
+		})
+	}
+}
