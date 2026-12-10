@@ -306,7 +306,10 @@ func (t *Tracker) handleProc(proc Proc, updateTime time.Time) (*IDInfo, CollectE
 
 	idinfo := &IDInfo{procID, static, metrics, threads}
 	if known {
-		last.static = static
+		if idinfo.Cgroups == nil {
+			idinfo.Cgroups = last.static.Cgroups
+		}
+		last.static = idinfo.Static
 		return idinfo, cerrs
 	}
 

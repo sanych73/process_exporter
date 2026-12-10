@@ -30,7 +30,7 @@ type (
 	Static struct {
 		Name         string
 		Cmdline      []string
-		Cgroups      []string
+		Cgroups      []string // nil if unavailable; a successful read may be empty
 		ParentPid    int
 		StartTime    time.Time
 		EffectiveUID int
@@ -383,16 +383,13 @@ func (p *proccache) GetStatic() (Static, error) {
 		return Static{}, err
 	}
 
-	// /proc/<pid>/cgroup(s) is normally world-readable.
-	// However cgroups aren't always supported -> return an empty array in that
-	// case.
+	// Cgroup data is optional; distinguish an unreadable file from an empty one.
 	cgroups, err := p.getCgroups()
 	var cgroupsStr []string
-	if err != nil {
-		cgroupsStr = []string{}
-	} else {
-		for _, c := range cgroups {
-			cgroupsStr = append(cgroupsStr, c.Path)
+	if err == nil {
+		cgroupsStr = make([]string, len(cgroups))
+		for i, c := range cgroups {
+			cgroupsStr[i] = c.Path
 		}
 	}
 

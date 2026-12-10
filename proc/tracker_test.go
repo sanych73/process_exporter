@@ -429,3 +429,37 @@ func TestTrackerRechecksCmdline(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackerRechecksCgroups(t *testing.T) {
+	dir := t.TempDir()
+	writeProcFixture(t, dir, "1077936128")
+	fs, err := NewFS(dir, false)
+	noerr(t, err)
+	rules := config.MatcherRules{{Name: "{{.ExeBase}}:{{.Cgroups}}", CmdlineRules: []string{".+"}}}
+	cfg, err := rules.ToConfig()
+	noerr(t, err)
+	tr := NewTracker(cfg.MatchNamers, false, true, 0, false)
+	pdir := filepath.Join(dir, "14804")
+	cgroup := filepath.Join(pdir, "cgroup")
+	checkGroup := func(want string) {
+		t.Helper()
+		_, updates, err := tr.Update(fs.AllProcs())
+		noerr(t, err)
+		if len(updates) != 1 || updates[0].GroupName != want {
+			t.Fatalf("updates = %+v, want the %q group", updates, want)
+		}
+	}
+
+	noerr(t, os.WriteFile(filepath.Join(pdir, "cmdline"), []byte("worker\x00"), 0o644))
+	noerr(t, os.Remove(cgroup))
+	checkGroup("worker:[]")
+	noerr(t, os.WriteFile(cgroup, []byte("0::/before\n"), 0o644))
+	checkGroup("worker:[/before]")
+	noerr(t, os.Remove(cgroup))
+	noerr(t, os.WriteFile(filepath.Join(pdir, "cmdline"), []byte("renamed\x00"), 0o644))
+	checkGroup("renamed:[/before]")
+	noerr(t, os.WriteFile(cgroup, []byte("0::/after\n"), 0o644))
+	checkGroup("renamed:[/after]")
+	noerr(t, os.WriteFile(cgroup, nil, 0o644))
+	checkGroup("renamed:[]")
+}

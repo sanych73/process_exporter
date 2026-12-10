@@ -125,9 +125,9 @@ Template variables available:
   will only contain a single process.
 - `{{.StartTime}}` contains the start time of the process.  This can be useful
   in conjunction with PID because PIDs get reused over time.
-- `{{.Cgroups}}` contains (if supported) the cgroups of the process
-  (`/proc/self/cgroup`). This is particularly useful for identifying to which container
-  a process belongs.
+- `{{.Cgroups}}` contains the process's cgroups from `/proc/<pid>/cgroup`, if
+  supported. This is useful for identifying the container a process belongs to.
+  If a recheck cannot read the file, it uses the last known cgroups for that process.
 
 Using `PID` or `StartTime` is discouraged: this is almost never what you want,
 and is likely to result in high cardinality metrics which Prometheus will have
