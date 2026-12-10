@@ -5,6 +5,7 @@ import (
 	"log"
 	"os/user"
 	"strconv"
+	"strings"
 	"time"
 
 	seq "github.com/ncabatoff/go-seq/seq"
@@ -426,6 +427,7 @@ func (t *Tracker) Update(iter Iter) (CollectErrors, []Update, error) {
 		}
 		wanted, gname := t.namer.MatchAndName(nacl)
 		if wanted {
+			gname = strings.ToValidUTF8(gname, "\uFFFD")
 			if t.debug {
 				log.Printf("matched as %q: %+v", gname, idinfo)
 			}

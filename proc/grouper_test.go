@@ -275,6 +275,46 @@ func TestGrouperThreads(t *testing.T) {
 	}
 }
 
+func TestGrouperNormalizesGroupNames(t *testing.T) {
+	const (
+		truncated  = "worker\xe2\x82"
+		normalized = "worker\uFFFD"
+		valid      = "café"
+	)
+	g := NewGrouper(newNamer(truncated, normalized, valid), true, false, true, 0, false, false)
+	parent := newProcStart(1, truncated, 1)
+	child := newProcParent(2, "child", 1)
+	peer := newProcStart(3, normalized, 1)
+
+	for i, tc := range []struct {
+		parentName string
+		processes  int
+		readBytes  uint64
+	}{
+		{truncated, 3, 0}, // The child inherits; the peer matches independently.
+		{truncated, 3, 30},
+		{valid, 1, 40}, // Parent and child move together.
+		{truncated, 3, 70},
+	} {
+		parent.Static.Name = tc.parentName
+		parent.ReadBytes = 100 + 10*uint64(i)
+		child.ReadBytes = parent.ReadBytes
+		peer.ReadBytes = parent.ReadBytes
+		groups := rungroup(t, g, procInfoIter(child, peer, parent))
+		if _, ok := groups[truncated]; ok {
+			t.Fatalf("scrape %d: raw group name %q escaped normalization", i, truncated)
+		}
+		group := groups[normalized]
+		if group.Procs != tc.processes || group.ReadBytes != tc.readBytes {
+			t.Fatalf("scrape %d: %q has %d processes and %d read bytes, want %d and %d",
+				i, normalized, group.Procs, group.ReadBytes, tc.processes, tc.readBytes)
+		}
+		if tc.parentName == valid && (groups[valid].Procs != 2 || groups[valid].ReadBytes != 20) {
+			t.Fatalf("scrape %d: unexpected group for valid UTF-8 name %q: %+v", i, valid, groups[valid])
+		}
+	}
+}
+
 func TestGrouperNormalizesThreadNames(t *testing.T) {
 	const (
 		groupName      = "workers"
