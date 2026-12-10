@@ -30,7 +30,7 @@ type (
 	Static struct {
 		Name         string
 		Cmdline      []string
-		Cgroups      []string
+		Cgroups      []string // nil if unavailable; a successful read may be empty
 		ParentPid    int
 		StartTime    time.Time
 		EffectiveUID int
@@ -117,7 +117,7 @@ type (
 		// GetProcID() returns (pid,starttime), which can be considered a unique process id.
 		GetProcID() (ID, error)
 		// GetStatic() returns various details read from files under /proc/<pid>/.  Technically
-		// name may not be static, but we'll pretend it is.
+		// name may not always be static.
 		GetStatic() (Static, error)
 		// GetMetrics() returns various metrics read from files under /proc/<pid>/.
 		// It returns an error on complete failure.  Otherwise, it returns metrics
@@ -383,16 +383,13 @@ func (p *proccache) GetStatic() (Static, error) {
 		return Static{}, err
 	}
 
-	// /proc/<pid>/cgroup(s) is normally world-readable.
-	// However cgroups aren't always supported -> return an empty array in that
-	// case.
+	// Cgroup data is optional; distinguish an unreadable file from an empty one.
 	cgroups, err := p.getCgroups()
 	var cgroupsStr []string
-	if err != nil {
-		cgroupsStr = []string{}
-	} else {
-		for _, c := range cgroups {
-			cgroupsStr = append(cgroupsStr, c.Path)
+	if err == nil {
+		cgroupsStr = make([]string, len(cgroups))
+		for i, c := range cgroups {
+			cgroupsStr[i] = c.Path
 		}
 	}
 

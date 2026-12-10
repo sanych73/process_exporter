@@ -1,11 +1,15 @@
 package proc
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/sanych73/process_exporter/config"
 )
 
 // Verify that the tracker finds and tracks or ignores procs based on the
@@ -268,6 +272,16 @@ type countingProcIter struct {
 	Iter
 	metricReads int
 	threadReads int
+	staticReads int
+	staticErr   error
+}
+
+func (it *countingProcIter) GetStatic() (Static, error) {
+	it.staticReads++
+	if it.staticErr != nil {
+		return Static{}, it.staticErr
+	}
+	return it.Iter.GetStatic()
 }
 
 func (it *countingProcIter) GetMetrics() (Metrics, int, error) {
@@ -343,4 +357,109 @@ func TestTrackerRechecksUnmatchedWithoutChildren(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTrackerChangeName(t *testing.T) {
+	oldStart := time.Unix(1, 0)
+	newStart := time.Now().Add(-time.Minute)
+	for _, tc := range []struct {
+		name      string
+		recheck   bool
+		limit     time.Duration
+		start     time.Time
+		staticErr error
+		wantGroup string
+		wantReads int
+	}{
+		{name: "disabled", start: oldStart, wantGroup: "before"},
+		{name: "unlimited", recheck: true, start: oldStart, wantGroup: "after", wantReads: 1},
+		{name: "inside time limit", recheck: true, limit: time.Hour, start: newStart, wantGroup: "after", wantReads: 1},
+		{name: "after time limit", recheck: true, limit: time.Hour, start: oldStart, wantGroup: "before"},
+		{name: "unreadable attributes", recheck: true, start: oldStart, staticErr: errors.New("unreadable"), wantGroup: "before", wantReads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := NewTracker(newNamer("before", "after"), false, tc.recheck, tc.limit, false)
+			info := newProcStart(1, "before", 1)
+			info.Static.StartTime = tc.start
+			info.Metrics.Counts.ReadBytes = 100
+			_, updates, err := tr.Update(procInfoIter(info))
+			noerr(t, err)
+			if len(updates) != 1 || updates[0].GroupName != "before" {
+				t.Fatalf("initial updates = %+v, want the before group", updates)
+			}
+
+			info.Static.Name = "after"
+			info.Metrics.Counts.ReadBytes = 110
+			iter := &countingProcIter{Iter: procInfoIter(info), staticErr: tc.staticErr}
+			_, updates, err = tr.Update(iter)
+			noerr(t, err)
+			if iter.staticReads != tc.wantReads {
+				t.Errorf("read process attributes %d times, want %d", iter.staticReads, tc.wantReads)
+			}
+			if len(updates) != 1 || updates[0].GroupName != tc.wantGroup {
+				t.Fatalf("updates = %+v, want the %s group", updates, tc.wantGroup)
+			}
+			if got := updates[0].Latest.ReadBytes; got != 10 {
+				t.Errorf("read byte delta = %d, want 10", got)
+			}
+		})
+	}
+}
+
+func TestTrackerRechecksCmdline(t *testing.T) {
+	dir := t.TempDir()
+	writeProcFixture(t, dir, "1077936128")
+	fs, err := NewFS(dir, false)
+	noerr(t, err)
+
+	rules := config.MatcherRules{
+		{Name: "before", CmdlineRules: []string{"--before$"}},
+		{Name: "after", CmdlineRules: []string{"--after$"}},
+	}
+	cfg, err := rules.ToConfig()
+	noerr(t, err)
+	tr := NewTracker(cfg.MatchNamers, false, true, 0, false)
+	cmdline := filepath.Join(dir, "14804", "cmdline")
+	for _, name := range []string{"before", "after"} {
+		noerr(t, os.WriteFile(cmdline, []byte("worker\x00--"+name+"\x00"), 0o644))
+		_, updates, err := tr.Update(fs.AllProcs())
+		noerr(t, err)
+		if len(updates) != 1 || updates[0].GroupName != name {
+			t.Fatalf("updates = %+v, want the %s group", updates, name)
+		}
+	}
+}
+
+func TestTrackerRechecksCgroups(t *testing.T) {
+	dir := t.TempDir()
+	writeProcFixture(t, dir, "1077936128")
+	fs, err := NewFS(dir, false)
+	noerr(t, err)
+	rules := config.MatcherRules{{Name: "{{.ExeBase}}:{{.Cgroups}}", CmdlineRules: []string{".+"}}}
+	cfg, err := rules.ToConfig()
+	noerr(t, err)
+	tr := NewTracker(cfg.MatchNamers, false, true, 0, false)
+	pdir := filepath.Join(dir, "14804")
+	cgroup := filepath.Join(pdir, "cgroup")
+	checkGroup := func(want string) {
+		t.Helper()
+		_, updates, err := tr.Update(fs.AllProcs())
+		noerr(t, err)
+		if len(updates) != 1 || updates[0].GroupName != want {
+			t.Fatalf("updates = %+v, want the %q group", updates, want)
+		}
+	}
+
+	noerr(t, os.WriteFile(filepath.Join(pdir, "cmdline"), []byte("worker\x00"), 0o644))
+	noerr(t, os.Remove(cgroup))
+	checkGroup("worker:[]")
+	noerr(t, os.WriteFile(cgroup, []byte("0::/before\n"), 0o644))
+	checkGroup("worker:[/before]")
+	noerr(t, os.Remove(cgroup))
+	noerr(t, os.WriteFile(filepath.Join(pdir, "cmdline"), []byte("renamed\x00"), 0o644))
+	checkGroup("renamed:[/before]")
+	noerr(t, os.WriteFile(cgroup, []byte("0::/after\n"), 0o644))
+	checkGroup("renamed:[/after]")
+	noerr(t, os.WriteFile(cgroup, nil, 0o644))
+	checkGroup("renamed:[]")
 }

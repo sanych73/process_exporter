@@ -301,3 +301,53 @@ func TestGrouperNormalizesThreadNames(t *testing.T) {
 		}
 	}
 }
+
+func TestGrouperRechecksAncestry(t *testing.T) {
+	g := NewGrouper(newNamer("before", "after", "independent"), true, false, true, 0, false, false)
+	children := []IDInfo{
+		newProcParent(3, "grandchild", 2),
+		newProcParent(2, "child", 1),
+		newProcParent(4, "independent", 1),
+	}
+	parent := newProcStart(1, "before", 1)
+
+	type groupSample struct {
+		processes int
+		readBytes uint64
+	}
+	for i, tc := range []struct {
+		name       string
+		parentName string
+		newChild   bool
+		before     groupSample
+		after      groupSample
+	}{
+		{name: "baseline", parentName: "before", before: groupSample{processes: 3}},
+		{name: "steady", parentName: "before", before: groupSample{processes: 3, readBytes: 30}},
+		{name: "renamed", parentName: "after", newChild: true, before: groupSample{readBytes: 30}, after: groupSample{processes: 4, readBytes: 30}},
+		{name: "unmatched", parentName: "other", before: groupSample{readBytes: 30}, after: groupSample{readBytes: 30}},
+		{name: "matched again", parentName: "before", before: groupSample{processes: 4, readBytes: 70}, after: groupSample{readBytes: 30}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.newChild {
+				children = append(children, newProcParent(5, "new child", 1))
+			}
+			parent.Static.Name = tc.parentName
+			procs := append(children, parent)
+			for j := range procs {
+				procs[j].Metrics.Counts.ReadBytes = 100 + 10*uint64(i)
+			}
+			groups := rungroup(t, g, procInfoIter(procs...))
+			for name, want := range map[string]groupSample{
+				"before":      tc.before,
+				"after":       tc.after,
+				"independent": {processes: 1, readBytes: 10 * uint64(i)},
+			} {
+				got := groups[name]
+				if got.Procs != want.processes || got.ReadBytes != want.readBytes {
+					t.Errorf("%s: got %d processes and %d read bytes, want %d and %d", name, got.Procs, got.ReadBytes, want.processes, want.readBytes)
+				}
+			}
+		})
+	}
+}

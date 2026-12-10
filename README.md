@@ -54,12 +54,12 @@ as a different group name.
 -threads (default:true) means that metrics will be broken down by thread name
 as well as group name.
 
--recheck (default:false) means that on each scrape the process names are
-re-evaluated. This is disabled by default as an optimization, but since
-processes can choose to change their names, this may result in a process
-falling into the wrong group if we happen to see it for the first time before
-it's assumed its proper name. You can use -recheck-with-time-limit to enable this
-feature only for a specific duration after process starts.
+-recheck (default:false) re-evaluates process matches on each scrape, including
+processes already assigned to a group. With -children=true, processes without
+a direct match can inherit their ancestor's current group. A process without
+an eligible group stops contributing metrics until it matches again.
+Use -recheck-with-time-limit to limit this behavior to a duration after each
+process starts.
 
 -procnames is intended as a quick alternative to using a config file.  Details
 in the following section.
@@ -125,9 +125,9 @@ Template variables available:
   will only contain a single process.
 - `{{.StartTime}}` contains the start time of the process.  This can be useful
   in conjunction with PID because PIDs get reused over time.
-- `{{.Cgroups}}` contains (if supported) the cgroups of the process
-  (`/proc/self/cgroup`). This is particularly useful for identifying to which container
-  a process belongs.
+- `{{.Cgroups}}` contains the process's cgroups from `/proc/<pid>/cgroup`, if
+  supported. This is useful for identifying the container a process belongs to.
+  If a recheck cannot read the file, it uses the last known cgroups for that process.
 
 Using `PID` or `StartTime` is discouraged: this is almost never what you want,
 and is likely to result in high cardinality metrics which Prometheus will have
