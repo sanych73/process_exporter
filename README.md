@@ -336,8 +336,11 @@ from /proc/[pid]/stat.
 
 ### states gauge
 
-Number of threads in the group in each of various states, based on the field
-state(3) from /proc/[pid]/stat.
+Number of observed threads in the group in each state. The thread group leader
+is counted once using field `state` (3) from `/proc/[pid]/stat`; other threads
+are counted from `/proc/[pid]/task/[tid]/stat`. For a stable, fully readable
+group, the sum across states equals `num_threads`. The two can differ if
+threads start, exit, or cannot be read during a scrape.
 
 The extra label `state` can have these values: `Running`, `Sleeping`, `Waiting`, `Zombie`, `Other`.
 
