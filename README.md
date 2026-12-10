@@ -290,7 +290,7 @@ Number of bytes of memory used.  The extra label `memtype` can have three values
 
 *swapped*: Field VmSwap from /proc/[pid]/status, translated from KB to bytes.
 
-If gathering smaps file is enabled, two additional values for `memtype` are added:
+If smaps gathering is enabled, three additional values for `memtype` are added:
 
 *proportionalResident*: Sum of "Pss" fields from /proc/[pid]/smaps, whose doc says:
 
@@ -298,6 +298,8 @@ If gathering smaps file is enabled, two additional values for `memtype` are adde
 > in memory, where each page is divided by the number of processes sharing it.
 
 *proportionalSwapped*: Sum of "SwapPss" fields from /proc/[pid]/smaps
+
+*uss*: Unique set size in bytes, calculated by summing the `Private_Clean` and `Private_Dirty` fields for all processes in the group.
 
 ### open_filedesc gauge
 
