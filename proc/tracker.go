@@ -40,8 +40,24 @@ type (
 	}
 
 	pidState struct {
-		id              ID
-		lastIgnoredScan uint64
+		id   ID
+		seen uint64
+	}
+
+	// Only unmatched processes waiting for a parent's group need to be retained.
+	candidate struct {
+		ID
+		Static
+		source Proc
+		// Iterators without a stable process handle must be sampled before Next.
+		buffered *processSample
+	}
+
+	processSample struct {
+		metrics Metrics
+		threads []Thread
+		errors  CollectErrors
+		valid   bool
 	}
 
 	// Delta is an alias of Counts used to signal that its contents are not
@@ -59,8 +75,6 @@ type (
 	// trackedProc accumulates metrics for a process, as well as
 	// remembering an optional GroupName tag associated with it.
 	trackedProc struct {
-		// lastUpdate is used internally during the update cycle to find which procs have exited
-		lastUpdate time.Time
 		// static
 		static  Static
 		metrics Metrics
@@ -167,38 +181,13 @@ func NewTracker(namer common.MatchNamer, trackChildren bool, recheck bool, reche
 	}
 }
 
-func (t *Tracker) track(groupName string, idinfo IDInfo) {
-	if tracked := t.tracked[idinfo.ID]; tracked != nil {
-		tracked.groupName = groupName
-		tracked.grouped = true
-		return
-	}
-
-	tproc := trackedProc{groupName: groupName, grouped: true, static: idinfo.Static}
-	tproc.update(idinfo.Pid, idinfo.Metrics, time.Time{}, idinfo.Threads)
-
-	// Processes already running when tracking began establish a baseline.
-	if !idinfo.StartTime.After(t.firstUpdateAt) {
-		tproc.lastaccum = Delta{}
-	}
-
-	t.tracked[idinfo.ID] = &tproc
-}
-
 func (t *Tracker) shouldRecheck(startTime time.Time) bool {
 	return t.recheck && (t.recheckTimeLimit == 0 || time.Since(startTime) < t.recheckTimeLimit)
 }
 
-func (t *Tracker) ignore(id ID, startTime time.Time) {
-	if !t.shouldRecheck(startTime) {
-		t.tracked[id] = nil
-	}
-}
-
-func (tp *trackedProc) update(pid int, metrics Metrics, now time.Time, threads []Thread) {
+func (tp *trackedProc) update(pid int, metrics Metrics, threads []Thread) {
 	tp.lastaccum = metrics.Counts.Sub(tp.metrics.Counts)
 	tp.metrics = metrics
-	tp.lastUpdate = now
 
 	previousThreadSample := tp.threadSample
 	tp.threadSample++
@@ -239,151 +228,105 @@ func (tp *trackedProc) update(pid int, metrics Metrics, now time.Time, threads [
 	}
 }
 
-// handleProc updates the tracker if it's a known and not ignored proc.
-// It returns a candidate for matching when the process is new or was rechecked.
-// It is not an error if the process disappears while we are reading
-// its info out of /proc, it just means nothing will be returned and
-// the tracker will be unchanged.
-func (t *Tracker) handleProc(proc Proc, updateTime time.Time) (*IDInfo, CollectErrors) {
-	var cerrs CollectErrors
-	procID, err := proc.GetProcID()
+func (t *Tracker) sample(p Proc, id ID, countersOnly bool) processSample {
+	getMetrics, getThreads := p.GetMetrics, p.GetThreads
+	if reader, ok := p.(*proc); ok {
+		// Usually cached. For a deferred /proc read, verify that the PID
+		// still denotes the process for which we resolved the parent.
+		if current, err := reader.GetProcID(); err != nil || current != id {
+			return processSample{}
+		}
+		if countersOnly {
+			getMetrics = reader.counterMetrics
+			getThreads = func() ([]Thread, error) { return reader.readThreads(true) }
+		}
+	}
+	metrics, softerrors, err := getMetrics()
 	if err != nil {
 		if t.debug {
-			log.Printf("error getting proc ID for pid %+v: %v", proc.GetPid(), err)
+			log.Printf("error reading metrics for %+v: %v", id, err)
 		}
-		return nil, cerrs
-	}
-
-	// Mark ignored processes as seen without collecting their metrics.
-	last, known := t.tracked[procID]
-	recheck := last != nil && t.shouldRecheck(last.static.StartTime)
-	if known && (last == nil || (!last.grouped && !recheck)) {
-		t.tracked[procID] = nil
-		t.procIds[procID.Pid] = pidState{id: procID, lastIgnoredScan: t.scan}
-		return nil, cerrs
-	}
-
-	metrics, softerrors, err := proc.GetMetrics()
-	if err != nil {
-		if t.debug {
-			log.Printf("error reading metrics for %+v: %v", procID, err)
-		}
-		// This usually happens due to the proc having exited, i.e.
-		// we lost the race.  We don't count that as an error.
+		var result processSample
 		if err != ErrProcNotExist {
-			cerrs.Read++
+			result.errors.Read++
 		}
-		return nil, cerrs
+		return result
 	}
 
-	var threads []Thread
-	threads, err = proc.GetThreads()
+	threads, err := getThreads()
 	if err != nil {
 		if t.debug {
-			log.Printf("can't read thread metrics for %+v: %v", procID, err)
+			log.Printf("can't read thread metrics for %+v: %v", id, err)
 		}
 		softerrors |= 1
 	}
-	cerrs.Partial += softerrors
-
 	for _, thread := range threads {
 		// The process stat already supplied the thread group leader's state.
-		if thread.ThreadID.Pid != procID.Pid {
+		if thread.ThreadID.Pid != id.Pid {
 			metrics.States.Add(thread.States)
 		}
 	}
-
-	if known {
-		last.update(procID.Pid, metrics, updateTime, threads)
-		if !recheck {
-			return nil, cerrs
-		}
-	}
-
-	static, err := proc.GetStatic()
-	if err != nil {
-		if t.debug {
-			log.Printf("error reading static details for %+v: %v", procID, err)
-		}
-		return nil, cerrs
-	}
-
-	idinfo := &IDInfo{procID, static, metrics, threads}
-	if known {
-		if idinfo.Cgroups == nil {
-			idinfo.Cgroups = last.static.Cgroups
-		}
-		last.static = idinfo.Static
-		return idinfo, cerrs
-	}
-
-	if t.debug {
-		log.Printf("found new proc: %s", idinfo)
-	}
-	// Remove an earlier identity for this PID before recording the new one.
-	if old, ok := t.procIds[procID.Pid]; ok {
-		delete(t.tracked, old.id)
-	}
-	t.procIds[procID.Pid] = pidState{id: procID}
-	return idinfo, cerrs
+	return processSample{metrics, threads, CollectErrors{Partial: softerrors}, true}
 }
 
-// update scans procs, removes exited processes, and returns candidates for matching.
-func (t *Tracker) update(procs Iter) ([]IDInfo, CollectErrors, error) {
-	var candidates []IDInfo
-	var colErrs CollectErrors
-	var now = time.Now()
-	t.scan++
-
-	for procs.Next() {
-		candidate, cerrs := t.handleProc(procs, now)
-		if candidate != nil {
-			candidates = append(candidates, *candidate)
+func (t *Tracker) collect(c candidate, group string, grouped bool, errs *CollectErrors) {
+	last := t.tracked[c.ID]
+	if !grouped {
+		if !t.shouldRecheck(c.StartTime) {
+			t.tracked[c.ID] = nil
+			return
 		}
-		colErrs.Read += cerrs.Read
-		colErrs.Partial += cerrs.Partial
-	}
-
-	err := procs.Close()
-	if err != nil {
-		return nil, colErrs, fmt.Errorf("Error reading procs: %v", err)
-	}
-
-	// Ignored processes record their presence without a metrics update.
-	for procID, pinfo := range t.tracked {
-		if pinfo == nil {
-			if t.procIds[procID.Pid].lastIgnoredScan == t.scan {
-				continue
-			}
-		} else if pinfo.lastUpdate == now {
-			continue
+		// Only previously grouped processes need baselines for a possible return.
+		if last == nil {
+			return
 		}
-		delete(t.tracked, procID)
-		delete(t.procIds, procID.Pid)
 	}
-
-	return candidates, colErrs, nil
+	var s processSample
+	if c.buffered != nil {
+		s = *c.buffered
+	} else {
+		s = t.sample(c.source, c.ID, !grouped)
+	}
+	errs.Read += s.errors.Read
+	errs.Partial += s.errors.Partial
+	if !s.valid {
+		delete(t.tracked, c.ID)
+		return
+	}
+	first := last == nil
+	if first {
+		last = &trackedProc{}
+		t.tracked[c.ID] = last
+	}
+	last.static, last.groupName, last.grouped = c.Static, group, grouped
+	last.update(c.Pid, s.metrics, s.threads)
+	if first && !c.StartTime.After(t.firstUpdateAt) {
+		last.lastaccum = Delta{}
+	}
 }
 
 // checkAncestry resolves a pending parent's group first so children inherit
 // the group selected in this scrape.
-func (t *Tracker) checkAncestry(idinfo IDInfo, unmatched map[ID]IDInfo) {
-	delete(unmatched, idinfo.ID)
-	parentID := t.procIds[idinfo.ParentPid].id
+func (t *Tracker) checkAncestry(c candidate, unmatched map[ID]candidate, errs *CollectErrors) {
+	delete(unmatched, c.ID)
+	if last := t.tracked[c.ID]; last != nil {
+		last.grouped = false
+	}
+	parentID := t.procIds[c.ParentPid].id
 	if parent, pending := unmatched[parentID]; pending {
-		t.checkAncestry(parent, unmatched)
+		t.checkAncestry(parent, unmatched, errs)
 	}
 	if parent := t.tracked[parentID]; parent != nil && parent.grouped {
 		if t.debug {
-			log.Printf("matched as %q because child of %+v: %+v", parent.groupName, parentID, idinfo)
+			log.Printf("matched as %q because child of %+v: %+v", parent.groupName, parentID, c.ID)
 		}
-		t.track(parent.groupName, idinfo)
+		t.collect(c, parent.groupName, true, errs)
 		return
 	}
 	if t.debug {
-		log.Printf("ignoring unmatched proc with no matched parent: %+v", idinfo)
+		log.Printf("ignoring unmatched proc with no matched parent: %+v", c.ID)
 	}
-	t.ignore(idinfo.ID, idinfo.StartTime)
+	t.collect(c, "", false, errs)
 }
 
 func (t *Tracker) lookupUid(uid int) string {
@@ -403,6 +346,82 @@ func (t *Tracker) lookupUid(uid int) string {
 	return name
 }
 
+// discover collects direct matches immediately. Only unmatched children have to
+// wait until the entire process list (including their ancestors) is known.
+func (t *Tracker) discover(iter Iter, unmatched map[ID]candidate, errs *CollectErrors) {
+	p := Proc(iter)
+	stable, canDefer := iter.(currentProcIter)
+	if canDefer {
+		p = stable.CurrentProc()
+	}
+	id, err := p.GetProcID()
+	if err != nil {
+		if t.debug {
+			log.Printf("error getting proc ID for pid %d: %v", p.GetPid(), err)
+		}
+		return
+	}
+	if old, ok := t.procIds[id.Pid]; ok && old.id != id {
+		delete(t.tracked, old.id)
+		delete(unmatched, old.id)
+	}
+	t.procIds[id.Pid] = pidState{id: id, seen: t.scan}
+	last, known := t.tracked[id]
+	if known && last == nil {
+		return
+	}
+	c := candidate{ID: id, source: p}
+	if last != nil && !t.shouldRecheck(last.static.StartTime) {
+		c.Static = last.static
+		t.collect(c, last.groupName, last.grouped, errs)
+		return
+	}
+	c.Static, err = p.GetStatic()
+	if err != nil {
+		if t.debug {
+			log.Printf("error reading static details for %+v: %v", id, err)
+		}
+		if last != nil {
+			c.Static = last.static
+			t.collect(c, last.groupName, last.grouped, errs)
+		}
+		return
+	}
+	if last != nil && c.Cgroups == nil {
+		c.Cgroups = last.static.Cgroups
+	}
+	wanted, group := t.namer.MatchAndName(common.ProcAttributes{
+		Name:      c.Name,
+		Cmdline:   c.Cmdline,
+		Cgroups:   c.Cgroups,
+		Username:  t.lookupUid(c.EffectiveUID),
+		PID:       c.Pid,
+		StartTime: c.StartTime,
+	})
+	if wanted {
+		group = strings.ToValidUTF8(group, "\uFFFD")
+		if t.debug {
+			log.Printf("matched as %q: %+v", group, id)
+		}
+		t.collect(c, group, true, errs)
+		return
+	}
+	if !t.trackChildren {
+		t.collect(c, "", false, errs)
+		return
+	}
+	if !canDefer {
+		// Older Iter implementations expose only the current item, which is
+		// invalidated by Next. Buffer this candidate before advancing.
+		sample := t.sample(p, id, false)
+		c.buffered = &sample
+	} else if reader, ok := p.(*proc); ok {
+		// Recheck PID and start time if this process eventually needs a sample.
+		reader.procid, reader.stat = nil, nil
+	}
+	unmatched[id] = c
+}
+
 // Update modifies the tracker's internal state based on what it reads from
 // iter.  Tracks any new procs the namer wants tracked, and updates
 // its metrics for existing tracked procs.  Returns nonfatal errors
@@ -412,44 +431,23 @@ func (t *Tracker) Update(iter Iter) (CollectErrors, []Update, error) {
 		t.firstUpdateAt = time.Now()
 	}
 
-	candidates, colErrs, err := t.update(iter)
-	if err != nil {
-		return colErrs, nil, err
+	t.scan++
+	var colErrs CollectErrors
+	unmatched := make(map[ID]candidate)
+	for iter.Next() {
+		t.discover(iter, unmatched, &colErrs)
 	}
-
-	// Resolve direct matches before looking for a matching ancestor.
-	unmatched := make(map[ID]IDInfo)
-	for _, idinfo := range candidates {
-		nacl := common.ProcAttributes{
-			Name:      idinfo.Name,
-			Cmdline:   idinfo.Cmdline,
-			Cgroups:   idinfo.Cgroups,
-			Username:  t.lookupUid(idinfo.EffectiveUID),
-			PID:       idinfo.Pid,
-			StartTime: idinfo.StartTime,
-		}
-		wanted, gname := t.namer.MatchAndName(nacl)
-		if wanted {
-			gname = strings.ToValidUTF8(gname, "\uFFFD")
-			if t.debug {
-				log.Printf("matched as %q: %+v", gname, idinfo)
-			}
-			t.track(gname, idinfo)
-			continue
-		}
-		if tracked := t.tracked[idinfo.ID]; tracked != nil {
-			// Keep the counters while the process has no eligible group.
-			tracked.grouped = false
-		}
-		unmatched[idinfo.ID] = idinfo
+	if err := iter.Close(); err != nil {
+		return colErrs, nil, fmt.Errorf("Error reading procs: %v", err)
 	}
-
-	for _, idinfo := range unmatched {
-		if t.trackChildren {
-			t.checkAncestry(idinfo, unmatched)
-		} else {
-			t.ignore(idinfo.ID, idinfo.StartTime)
+	for pid, state := range t.procIds {
+		if state.seen != t.scan {
+			delete(t.tracked, state.id)
+			delete(t.procIds, pid)
 		}
+	}
+	for _, c := range unmatched {
+		t.checkAncestry(c, unmatched, &colErrs)
 	}
 
 	tp := []Update{}

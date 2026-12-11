@@ -157,7 +157,8 @@ type (
 		fs    *FS
 	}
 
-	// Iter is an iterator over a sequence of procs.
+	// Iter is an iterator over a sequence of procs. Implementations can
+	// optionally provide CurrentProc() Proc to allow deferred metric reads.
 	Iter interface {
 		// Next returns true if the iterator is not exhausted.
 		Next() bool
@@ -165,6 +166,12 @@ type (
 		Close() error
 		// The iterator satisfies the Proc interface.
 		Proc
+	}
+
+	// Iterators may implement CurrentProc to provide a process handle that
+	// remains usable after Next and Close, for resolving child groups.
+	currentProcIter interface {
+		CurrentProc() Proc
 	}
 
 	// procIterator implements the Iter interface
@@ -538,6 +545,19 @@ func (p proc) GetMetrics() (Metrics, int, error) {
 }
 
 func (p proc) GetThreads() ([]Thread, error) {
+	return p.readThreads(false)
+}
+
+// A temporarily ungrouped process needs counter baselines, not gauges.
+func (p proc) counterMetrics() (Metrics, int, error) {
+	counts, partial, err := p.readCounts()
+	if err != nil {
+		return Metrics{}, 0, err
+	}
+	return Metrics{Counts: counts, NumThreads: uint64(p.stat.NumThreads)}, partial, nil
+}
+
+func (p proc) readThreads(countersOnly bool) ([]Thread, error) {
 	tasks, err := p.fs.AllThreads(p.PID)
 	if err != nil {
 		return nil, err
@@ -555,16 +575,16 @@ func (p proc) GetThreads() ([]Thread, error) {
 			continue
 		}
 
-		wchan, _ := t.GetWchan()
-		states, _ := t.GetStates()
-
-		threads = append(threads, Thread{
-			ThreadID:   ThreadID{Pid: task.PID, StartTimeRel: t.stat.Starttime},
-			ThreadName: t.stat.Comm,
-			Counts:     counts,
-			Wchan:      wchan,
-			States:     states,
-		})
+		thread := Thread{
+			ThreadID: ThreadID{Pid: task.PID, StartTimeRel: t.stat.Starttime},
+			Counts:   counts,
+		}
+		if !countersOnly {
+			thread.ThreadName = t.stat.Comm
+			thread.Wchan, _ = t.GetWchan()
+			thread.States, _ = t.GetStates()
+		}
+		threads = append(threads, thread)
 	}
 	// A lone leader adds no thread details, but a lone worker still has a state.
 	if len(threads) == 0 || (len(threads) == 1 && threads[0].Pid == p.PID) {
@@ -609,6 +629,8 @@ func (p procfsprocs) get(i int) Proc {
 func (p procfsprocs) length() int {
 	return len(p.Procs)
 }
+
+func (pi *procIterator) CurrentProc() Proc { return pi.Proc }
 
 // Next implements Iter.
 func (pi *procIterator) Next() bool {
