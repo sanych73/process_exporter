@@ -3,8 +3,6 @@ package proc
 import (
 	"fmt"
 	"os"
-	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/prometheus/procfs"
@@ -404,6 +402,10 @@ func (p *proccache) GetStatic() (Static, error) {
 }
 
 func (p proc) GetCounts() (Counts, int, error) {
+	return p.readCounts()
+}
+
+func (p *proccache) readCounts() (Counts, int, error) {
 	stat, err := p.getStat()
 	if err != nil {
 		if err == os.ErrNotExist {
@@ -475,22 +477,15 @@ func isKernelThread(stat procfs.ProcStat) bool {
 // GetMetrics returns the current metrics for the proc.  The results are
 // not cached.
 func (p proc) GetMetrics() (Metrics, int, error) {
-	counts, softerrors, err := p.GetCounts()
+	counts, softerrors, err := p.readCounts()
 	if err != nil {
 		return Metrics{}, 0, err
 	}
 
-	// We don't need to check for error here because p will have cached
-	// the successful result of calling getStat in GetCounts.
-	// Since GetMetrics isn't a pointer receiver method, our callers
-	// won't see the effect of the caching between calls.
-	stat, _ := p.getStat()
-
-	// Ditto for states
+	// readCounts populated both fields in this sample's cache.
+	stat := *p.stat
+	status := p.status
 	states, _ := p.GetStates()
-
-	// Ditto for status
-	status, _ := p.getStatus()
 
 	numfds, err := p.Proc.FileDescriptorsLen()
 	if err != nil {
@@ -541,49 +536,36 @@ func (p proc) GetMetrics() (Metrics, int, error) {
 }
 
 func (p proc) GetThreads() ([]Thread, error) {
-	fs, err := p.fs.threadFs(p.PID)
+	tasks, err := p.fs.AllThreads(p.PID)
 	if err != nil {
 		return nil, err
 	}
+	// The leader's state is already available from the process stat.
+	if len(tasks) == 1 && tasks[0].PID == p.PID {
+		return nil, nil
+	}
 
-	var threads []Thread
-	iter := fs.AllProcs()
-	for iter.Next() {
-		var id ID
-		id, err = iter.GetProcID()
+	threads := make([]Thread, 0, len(tasks))
+	for _, task := range tasks {
+		t := proc{proccache{Proc: task, fs: p.fs}}
+		counts, _, err := t.readCounts()
 		if err != nil {
 			continue
 		}
 
-		var static Static
-		static, err = iter.GetStatic()
-		if err != nil {
-			continue
-		}
-
-		var counts Counts
-		counts, _, err = iter.GetCounts()
-		if err != nil {
-			continue
-		}
-
-		wchan, _ := iter.GetWchan()
-		states, _ := iter.GetStates()
+		wchan, _ := t.GetWchan()
+		states, _ := t.GetStates()
 
 		threads = append(threads, Thread{
-			ThreadID:   ThreadID(id),
-			ThreadName: static.Name,
+			ThreadID:   ThreadID{Pid: task.PID, StartTimeRel: t.stat.Starttime},
+			ThreadName: t.stat.Comm,
 			Counts:     counts,
 			Wchan:      wchan,
 			States:     states,
 		})
 	}
-	err = iter.Close()
-	if err != nil {
-		return nil, err
-	}
 	// A lone leader adds no thread details, but a lone worker still has a state.
-	if len(threads) == 1 && threads[0].Pid == p.PID {
+	if len(threads) == 0 || (len(threads) == 1 && threads[0].Pid == p.PID) {
 		return nil, nil
 	}
 
@@ -605,15 +587,6 @@ func NewFS(mountPoint string, debug bool) (*FS, error) {
 		return nil, err
 	}
 	return &FS{fs, stat.BootTime, mountPoint, false, debug}, nil
-}
-
-func (fs *FS) threadFs(pid int) (*FS, error) {
-	mountPoint := filepath.Join(fs.MountPoint, strconv.Itoa(pid), "task")
-	tfs, err := procfs.NewFS(mountPoint)
-	if err != nil {
-		return nil, err
-	}
-	return &FS{tfs, fs.BootTime, mountPoint, fs.GatherSMaps, false}, nil
 }
 
 // AllProcs implements Source.
