@@ -96,7 +96,7 @@ type (
 		Start time.Time
 		// NumThreads is the number of threads.
 		NumThreads uint64
-		// States is how many processes are in which run state.
+		// States counts the observed threads in each run state.
 		States
 		// Wchans is how many threads are in each non-zero wchan.
 		Wchans map[string]int
@@ -287,7 +287,10 @@ func (t *Tracker) handleProc(proc Proc, updateTime time.Time) (*IDInfo, CollectE
 	cerrs.Partial += softerrors
 
 	for _, thread := range threads {
-		metrics.States.Add(thread.States)
+		// The process stat already supplied the thread group leader's state.
+		if thread.ThreadID.Pid != procID.Pid {
+			metrics.States.Add(thread.States)
+		}
 	}
 
 	if known {

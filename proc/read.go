@@ -546,7 +546,7 @@ func (p proc) GetThreads() ([]Thread, error) {
 		return nil, err
 	}
 
-	threads := []Thread{}
+	var threads []Thread
 	iter := fs.AllProcs()
 	for iter.Next() {
 		var id ID
@@ -582,7 +582,8 @@ func (p proc) GetThreads() ([]Thread, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(threads) < 2 {
+	// A lone leader adds no thread details, but a lone worker still has a state.
+	if len(threads) == 1 && threads[0].Pid == p.PID {
 		return nil, nil
 	}
 

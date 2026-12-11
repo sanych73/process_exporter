@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,6 +125,53 @@ func TestTrackerMetrics(t *testing.T) {
 			t.Errorf("%d: update differs: (-got +want)\n%s", i, diff)
 		}
 	}
+}
+
+func TestTrackerThreadStates(t *testing.T) {
+	seed := t.TempDir()
+	writeProcFixture(t, seed, "1077936128")
+	dir := t.TempDir()
+	noerr(t, os.CopyFS(dir, os.DirFS(seed)))
+	pdir := filepath.Join(dir, "14804")
+	task := filepath.Join(pdir, "task")
+	threadFiles := os.DirFS(filepath.Join(seed, "14804"))
+	stat, err := os.ReadFile(filepath.Join(pdir, "stat"))
+	noerr(t, err)
+	writeStat := func(path, tid, state, numThreads string) {
+		t.Helper()
+		fields := strings.Fields(string(stat))
+		fields[0], fields[2], fields[19] = tid, state, numThreads
+		noerr(t, os.WriteFile(filepath.Join(path, "stat"), []byte(strings.Join(fields, " ")+"\n"), 0o644))
+	}
+
+	fs, err := NewFS(dir, false)
+	noerr(t, err)
+	tr := NewTracker(newNamer("process-exporte"), false, false, 0, false)
+	check := func(want States) {
+		t.Helper()
+		_, updates, err := tr.Update(fs.AllProcs())
+		noerr(t, err)
+		if len(updates) != 1 || updates[0].States != want {
+			t.Fatalf("updates = %+v, want states %+v", updates, want)
+		}
+	}
+
+	leader := filepath.Join(task, "14804")
+	noerr(t, os.CopyFS(leader, threadFiles))
+	writeStat(pdir, "14804", "S", "1")
+	check(States{Sleeping: 1})
+
+	worker := filepath.Join(task, "14805")
+	noerr(t, os.CopyFS(worker, threadFiles))
+	writeStat(pdir, "14804", "S", "2")
+	writeStat(worker, "14805", "D", "2")
+	writeStat(leader, "14804", "R", "2") // State changed between the two stat reads.
+	check(States{Sleeping: 1, Waiting: 1})
+
+	noerr(t, os.Remove(filepath.Join(leader, "stat")))
+	check(States{Sleeping: 1, Waiting: 1})
+	noerr(t, os.Remove(filepath.Join(worker, "stat")))
+	check(States{Sleeping: 1})
 }
 
 func TestTrackerThreads(t *testing.T) {
