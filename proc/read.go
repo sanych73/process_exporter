@@ -159,7 +159,8 @@ type (
 		fs    *FS
 	}
 
-	// Iter is an iterator over a sequence of procs.
+	// Iter is an iterator over a sequence of procs. Implementations can
+	// optionally provide CurrentProc() Proc to allow deferred metric reads.
 	Iter interface {
 		// Next returns true if the iterator is not exhausted.
 		Next() bool
@@ -167,6 +168,12 @@ type (
 		Close() error
 		// The iterator satisfies the Proc interface.
 		Proc
+	}
+
+	// Iterators may implement CurrentProc to provide a process handle that
+	// remains usable after Next and Close, for resolving child groups.
+	currentProcIter interface {
+		CurrentProc() Proc
 	}
 
 	// procIterator implements the Iter interface
@@ -541,6 +548,20 @@ func (p proc) GetMetrics() (Metrics, int, error) {
 }
 
 func (p proc) GetThreads() ([]Thread, error) {
+	return p.readThreads(false)
+}
+
+// A temporarily ungrouped process needs counter baselines, not gauges.
+func (p proc) counterMetrics() (Metrics, int, error) {
+	stat, err := p.getStat()
+	if err != nil {
+		return Metrics{}, 0, err
+	}
+	counts, partial, err := p.GetCounts()
+	return Metrics{Counts: counts, NumThreads: uint64(stat.NumThreads)}, partial, err
+}
+
+func (p proc) readThreads(countersOnly bool) ([]Thread, error) {
 	fs, err := p.fs.threadFs(p.PID)
 	if err != nil {
 		return nil, err
@@ -555,28 +576,23 @@ func (p proc) GetThreads() ([]Thread, error) {
 			continue
 		}
 
-		var static Static
-		static, err = iter.GetStatic()
+		thread := Thread{ThreadID: ThreadID(id)}
+		if !countersOnly {
+			static, err := iter.GetStatic()
+			if err != nil {
+				continue
+			}
+			thread.ThreadName = static.Name
+		}
+		thread.Counts, _, err = iter.GetCounts()
 		if err != nil {
 			continue
 		}
-
-		var counts Counts
-		counts, _, err = iter.GetCounts()
-		if err != nil {
-			continue
+		if !countersOnly {
+			thread.Wchan, _ = iter.GetWchan()
+			thread.States, _ = iter.GetStates()
 		}
-
-		wchan, _ := iter.GetWchan()
-		states, _ := iter.GetStates()
-
-		threads = append(threads, Thread{
-			ThreadID:   ThreadID(id),
-			ThreadName: static.Name,
-			Counts:     counts,
-			Wchan:      wchan,
-			States:     states,
-		})
+		threads = append(threads, thread)
 	}
 	err = iter.Close()
 	if err != nil {
@@ -634,6 +650,8 @@ func (p procfsprocs) get(i int) Proc {
 func (p procfsprocs) length() int {
 	return len(p.Procs)
 }
+
+func (pi *procIterator) CurrentProc() Proc { return pi.Proc }
 
 // Next implements Iter.
 func (pi *procIterator) Next() bool {
