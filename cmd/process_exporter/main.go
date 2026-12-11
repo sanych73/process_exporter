@@ -167,7 +167,9 @@ func main() {
 		threads = flag.Bool("threads", true,
 			"report on per-threadname metrics as well")
 		smaps = flag.Bool("gather-smaps", true,
-			"gather metrics from smaps file, which contains proportional resident memory size")
+			"read /proc/<pid>/smaps_rollup (or smaps) for PSS, SwapPSS and USS.\n"+
+				"For large processes such as databases, these reads can stall the workload and cause scrape timeouts.\n"+
+				"Use -gather-smaps=false to skip these reads. RSS, virtual memory and swap usage are still reported.")
 		man = flag.Bool("man", false,
 			"print manual")
 		configPath = flag.String("config.path", "",
