@@ -324,22 +324,155 @@ type countingProcIter struct {
 	staticErr   error
 }
 
-func (it *countingProcIter) GetStatic() (Static, error) {
-	it.staticReads++
-	if it.staticErr != nil {
-		return Static{}, it.staticErr
+type countingProc struct {
+	Proc
+	reads *countingProcIter
+}
+
+func (it *countingProcIter) CurrentProc() Proc {
+	return countingProc{it.Iter.(currentProcIter).CurrentProc(), it}
+}
+
+func (p countingProc) GetStatic() (Static, error) {
+	p.reads.staticReads++
+	if p.reads.staticErr != nil {
+		return Static{}, p.reads.staticErr
 	}
-	return it.Iter.GetStatic()
+	return p.Proc.GetStatic()
 }
 
-func (it *countingProcIter) GetMetrics() (Metrics, int, error) {
-	it.metricReads++
-	return it.Iter.GetMetrics()
+func (p countingProc) GetMetrics() (Metrics, int, error) {
+	p.reads.metricReads++
+	return p.Proc.GetMetrics()
 }
 
-func (it *countingProcIter) GetThreads() ([]Thread, error) {
-	it.threadReads++
-	return it.Iter.GetThreads()
+func (p countingProc) GetThreads() ([]Thread, error) {
+	p.reads.threadReads++
+	return p.Proc.GetThreads()
+}
+
+func TestTrackerCollectsOnlyGroupedProcesses(t *testing.T) {
+	// Children are deliberately listed first. Only the matched family should
+	// be sampled, even though -recheck keeps reconsidering the other family.
+	procs := []IDInfo{
+		newProcParent(4, "worker", 3), newProcStart(3, "ignored", 1),
+		newProcParent(2, "worker", 1), newProcStart(1, "matched", 1),
+	}
+	for i := range procs {
+		procs[i].Memory.USSBytes = uint64(procs[i].Pid)
+	}
+	tr := NewTracker(newNamer("matched"), true, true, 0, false)
+	for range 2 {
+		iter := &countingProcIter{Iter: procInfoIter(procs...)}
+		errs, updates, err := tr.Update(iter)
+		noerr(t, err)
+		if iter.metricReads != 2 || iter.threadReads != 2 || errs != (CollectErrors{}) {
+			t.Fatalf("read metrics %d times and threads %d times, errors %+v", iter.metricReads, iter.threadReads, errs)
+		}
+		var uss uint64
+		for _, update := range updates {
+			uss += update.USSBytes
+		}
+		if len(updates) != 2 || uss != 3 {
+			t.Fatalf("updates = %+v, want only PIDs 1 and 2", updates)
+		}
+	}
+}
+
+func TestTrackerChildrenWithCursorOnlyIterator(t *testing.T) {
+	// A library caller may implement Iter without supplying stable Proc handles.
+	type cursorOnly struct{ Iter }
+	parent := newProcStart(1, "matched", 1)
+	child := newProcParent(2, "worker", 1)
+	child.Memory.USSBytes = 10
+	tr := NewTracker(newNamer("matched"), true, false, 0, false)
+	_, updates, err := tr.Update(cursorOnly{procInfoIter(child, parent)})
+	noerr(t, err)
+	var uss uint64
+	for _, update := range updates {
+		uss += update.USSBytes
+	}
+	if len(updates) != 2 || uss != 10 {
+		t.Fatalf("updates = %+v, want the parent and its 10-byte child", updates)
+	}
+}
+
+type beforeResolveIter struct {
+	*procIterator
+	beforeResolve func()
+}
+
+func (it beforeResolveIter) Close() error {
+	it.beforeResolve()
+	return it.procIterator.Close()
+}
+
+func TestTrackerDeferredReadRejectsReusedPID(t *testing.T) {
+	dir := t.TempDir()
+	writeProcFixture(t, dir, "1077936128")
+	// The fixture process is a child of PID 10884.
+	pdir := filepath.Join(dir, "14804")
+	parent := filepath.Join(dir, "10884")
+	noerr(t, os.CopyFS(parent, os.DirFS(pdir)))
+	stat, err := os.ReadFile(filepath.Join(pdir, "stat"))
+	noerr(t, err)
+	fields := strings.Fields(string(stat))
+	fields[0], fields[1], fields[3] = "10884", "(parent)", "1"
+	noerr(t, os.WriteFile(filepath.Join(parent, "stat"), []byte(strings.Join(fields, " ")), 0o644))
+
+	fs, err := NewFS(dir, false)
+	noerr(t, err)
+	tr := NewTracker(newNamer("parent"), true, false, 0, false)
+	iter := beforeResolveIter{fs.AllProcs().(*procIterator), func() {
+		replacement := strings.Fields(string(stat))
+		replacement[21] = "987654" // same PID, different start time
+		noerr(t, os.WriteFile(filepath.Join(pdir, "stat"), []byte(strings.Join(replacement, " ")), 0o644))
+	}}
+	_, updates, err := tr.Update(iter)
+	noerr(t, err)
+	if len(updates) != 1 || updates[0].GroupName != "parent" {
+		t.Fatalf("updates = %+v, want only the parent before the replacement is matched", updates)
+	}
+	_, updates, err = tr.Update(fs.AllProcs())
+	noerr(t, err)
+	if len(updates) != 2 {
+		t.Fatalf("updates = %+v, want the replacement to inherit on the next scan", updates)
+	}
+}
+
+func TestTrackerRecheckReadsOnlyCounterBaselinesWhileUngrouped(t *testing.T) {
+	dir := t.TempDir()
+	writeProcFixture(t, dir, "1077936128")
+	pdir := filepath.Join(dir, "14804")
+	noerr(t, os.Mkdir(filepath.Join(pdir, "task"), 0o755))
+	fs, err := NewFS(dir, false)
+	noerr(t, err)
+	fs.GatherSMaps = true
+	cfg, err := (config.MatcherRules{{Name: "matched", ExeRules: []string{"worker"}}}).ToConfig()
+	noerr(t, err)
+	tr := NewTracker(cfg.MatchNamers, true, true, 0, false)
+	scrape := func(name, readBytes string) (CollectErrors, []Update) {
+		t.Helper()
+		noerr(t, os.WriteFile(filepath.Join(pdir, "cmdline"), []byte(name+"\x00"), 0o644))
+		io := "rchar: 0\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: " + readBytes + "\nwrite_bytes: 0\ncancelled_write_bytes: 0\n"
+		noerr(t, os.WriteFile(filepath.Join(pdir, "io"), []byte(io), 0o644))
+		errs, updates, err := tr.Update(fs.AllProcs())
+		noerr(t, err)
+		return errs, updates
+	}
+	// A missing smaps_rollup is a partial error only when collection was requested.
+	if errs, updates := scrape("worker", "10"); errs.Partial != 1 || len(updates) != 1 {
+		t.Fatalf("initial scrape: errors %+v, updates %+v", errs, updates)
+	}
+	limits := filepath.Join(pdir, "limits")
+	noerr(t, os.Rename(limits, limits+".saved"))
+	if errs, updates := scrape("ignored", "100"); errs != (CollectErrors{}) || len(updates) != 0 {
+		t.Fatalf("ungrouped scrape: errors %+v, updates %+v", errs, updates)
+	}
+	noerr(t, os.Rename(limits+".saved", limits))
+	if errs, updates := scrape("worker", "105"); errs.Partial != 1 || len(updates) != 1 || updates[0].Latest.ReadBytes != 5 {
+		t.Fatalf("regrouped scrape: errors %+v, updates %+v, want a 5-byte delta", errs, updates)
+	}
 }
 
 func TestTrackerIgnoresUnmatchedWithoutChildren(t *testing.T) {
@@ -360,7 +493,7 @@ func TestTrackerIgnoresUnmatchedWithoutChildren(t *testing.T) {
 	parent := newProcStart(1, "matched", 1)
 	exited := newProcParent(2, "unmatched child", parent.Pid)
 	reused := newProcStart(3, "unmatched", 1)
-	scrape(3, 1, parent, exited, reused)
+	scrape(1, 1, parent, exited, reused)
 	scrape(1, 1, parent, exited, reused)
 
 	replacement := newProcStart(reused.Pid, "matched", 2)
