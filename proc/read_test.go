@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,6 +125,63 @@ Private_Dirty: 5 kB
 	if got, want := metrics.Memory.USSBytes, uint64(8*1024); got != want {
 		t.Errorf("USSBytes = %d, want %d", got, want)
 	}
+}
+
+func TestReadThreadsFromTaskFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeProcFixture(t, dir, "1077936128")
+	procs := allprocs(dir)
+	if !procs.Next() {
+		t.Fatal("no process in fixture")
+	}
+	if _, err := procs.GetThreads(); err == nil {
+		t.Fatal("missing task directory should report a read error")
+	}
+
+	pdir := filepath.Join(dir, "14804")
+	for _, tid := range []int{14804, 14805} {
+		tdir := filepath.Join(pdir, "task", strconv.Itoa(tid))
+		noerr(t, os.MkdirAll(tdir, 0o755))
+		// A thread needs no cmdline or cgroup to supply its metrics.
+		for _, file := range []string{"stat", "status", "io", "wchan"} {
+			data, err := os.ReadFile(filepath.Join(pdir, file))
+			noerr(t, err)
+			if file == "stat" {
+				data = []byte(strings.Replace(string(data), "(process-exporte)", "(worker)", 1))
+			}
+			noerr(t, os.WriteFile(filepath.Join(tdir, file), data, 0o644))
+		}
+		if tid == 14804 {
+			threads, err := procs.GetThreads()
+			noerr(t, err)
+			if threads != nil {
+				t.Fatalf("single task returned %+v", threads)
+			}
+		}
+	}
+	threads, err := procs.GetThreads()
+	noerr(t, err)
+	if len(threads) != 2 {
+		t.Fatalf("got %d threads, want 2", len(threads))
+	}
+	seen := map[int]bool{}
+	for _, thread := range threads {
+		seen[thread.Pid] = true
+		if thread.StartTimeRel != 0x4f27b || thread.ThreadName != "worker" ||
+			thread.Sleeping != 1 || thread.CtxSwitchVoluntary != 72 || thread.ReadBytes != 1814455 {
+			t.Errorf("unexpected task metrics: %+v", thread)
+		}
+	}
+	if !seen[14804] || !seen[14805] {
+		t.Errorf("unexpected task IDs: %v", seen)
+	}
+	noerr(t, os.Rename(filepath.Join(pdir, "task", "14804"), filepath.Join(dir, "leader")))
+	threads, err = procs.GetThreads()
+	noerr(t, err)
+	if len(threads) != 1 || threads[0].Pid != 14805 || threads[0].Sleeping != 1 {
+		t.Errorf("missing state for lone worker: %+v", threads)
+	}
+	noerr(t, procs.Close())
 }
 
 func noerr(t *testing.T, err error) {
