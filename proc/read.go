@@ -405,6 +405,8 @@ func (p proc) GetCounts() (Counts, int, error) {
 	return p.readCounts()
 }
 
+// readCounts reads process counters and guarantees
+// that stat and status are populated in the cache on success.
 func (p *proccache) readCounts() (Counts, int, error) {
 	stat, err := p.getStat()
 	if err != nil {
