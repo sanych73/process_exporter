@@ -354,6 +354,12 @@ threads start, exit, or cannot be read during a scrape.
 
 The extra label `state` can have these values: `Running`, `Sleeping`, `Waiting`, `Zombie`, `Other`.
 
+### threads_wchan gauge
+
+Number of threads waiting on each reported kernel wait channel. The process
+and its main thread represent the same task and count only once. Other
+threads waiting on the same channel each contribute to its count.
+
 ## Group Thread Metrics
 
 Since publishing thread metrics adds a lot of overhead, use the `-threads` command-line argument to disable them, 

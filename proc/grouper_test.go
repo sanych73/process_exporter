@@ -222,6 +222,36 @@ func TestGrouperRemoveEmptyGroups(t *testing.T) {
 	}
 }
 
+func TestGrouperWaitChannels(t *testing.T) {
+	const pid = 10
+	leader := Thread{ThreadID: ThreadID{Pid: pid}, Wchan: "futex"}
+	worker := Thread{ThreadID: ThreadID{Pid: pid + 1}, Wchan: "poll"}
+	peer := Thread{ThreadID: ThreadID{Pid: pid + 2}, Wchan: "futex"}
+	for _, tc := range []struct {
+		name    string
+		process string
+		threads []Thread
+		want    msi
+	}{
+		{"single task", "futex", nil, msi{"futex": 1}},
+		{"leader and worker", "futex", []Thread{worker, leader}, msi{"futex": 1, "poll": 1}},
+		{"shared channel", "futex", []Thread{leader, peer}, msi{"futex": 2}},
+		{"leader changed channel", "sleep", []Thread{leader, worker}, msi{"sleep": 1, "poll": 1}},
+		{"task fallback", "", []Thread{leader, worker}, msi{"futex": 1, "poll": 1}},
+		{"only worker readable", "futex", []Thread{worker}, msi{"futex": 1, "poll": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGrouper(newNamer("app"), true, true, false, 0, false, false)
+			p := newProcStart(pid, "app", 1)
+			p.Wchan, p.Threads = tc.process, tc.threads
+			group := rungroup(t, g, procInfoIter(p))["app"]
+			if diff := cmp.Diff(map[string]int(tc.want), group.Wchans); diff != "" {
+				t.Errorf("wait channels (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestGrouperThreads(t *testing.T) {
 	p, n, tm := 1, "g1", time.Unix(0, 0).UTC()
 

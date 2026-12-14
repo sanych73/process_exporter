@@ -73,7 +73,6 @@ type (
 		accum  Counts
 		latest Delta
 		sample uint64
-		wchan  string
 		hasIO  bool
 	}
 
@@ -84,6 +83,7 @@ type (
 		static  Static
 		metrics Metrics
 		hasIO   bool
+		wchans  map[string]int
 		// lastaccum is the increment to the counters seen in the last update.
 		lastaccum Delta
 		// groupName is the tag for this proc given by the namer.
@@ -153,10 +153,7 @@ func (tp *trackedProc) getUpdate() Update {
 		Start:      tp.static.StartTime,
 		NumThreads: tp.metrics.NumThreads,
 		States:     tp.metrics.States,
-		Wchans:     make(map[string]int),
-	}
-	if tp.metrics.Wchan != "" {
-		u.Wchans[tp.metrics.Wchan] = 1
+		Wchans:     tp.wchans,
 	}
 	if len(tp.threads) > 1 {
 		for _, tt := range tp.threads {
@@ -164,9 +161,6 @@ func (tp *trackedProc) getUpdate() Update {
 				continue
 			}
 			u.Threads = append(u.Threads, ThreadUpdate{tt.name, tt.latest})
-			if tt.wchan != "" {
-				u.Wchans[tt.wchan]++
-			}
 		}
 	}
 	return u
@@ -203,9 +197,33 @@ func (tp *trackedProc) updateCounts(current *Counts, previous Counts, missingIO,
 	return current.Sub(previous), hadIO || !missingIO
 }
 
+func (tp *trackedProc) updateThreadGauges(pid int, threads []Thread) {
+	tp.wchans = make(map[string]int)
+	leader := tp.metrics.Wchan
+	for _, thread := range threads {
+		// /proc/<pid> and /proc/<pid>/task/<pid> describe the same leader.
+		if thread.Pid == pid {
+			if leader == "" {
+				leader = thread.Wchan
+			}
+			continue
+		}
+		tp.metrics.States.Add(thread.States)
+		if thread.Wchan != "" {
+			tp.wchans[thread.Wchan]++
+		}
+	}
+	if leader != "" {
+		tp.wchans[leader]++
+	}
+}
+
 func (tp *trackedProc) update(pid int, s processSample) {
 	tp.lastaccum, tp.hasIO = tp.updateCounts(&s.metrics.Counts, tp.metrics.Counts, s.missingIO, tp.hasIO)
 	tp.metrics = s.metrics
+	if tp.grouped {
+		tp.updateThreadGauges(pid, s.threads)
+	}
 
 	previousThreadSample := tp.threadSample
 	tp.threadSample++
@@ -223,7 +241,7 @@ func (tp *trackedProc) update(pid int, s processSample) {
 		missingIO := s.missingThreadIO != nil && s.missingThreadIO[i]
 		tt := trackedThread{
 			name: thr.ThreadName, accum: thr.Counts, sample: tp.threadSample,
-			wchan: thr.Wchan, hasIO: !missingIO,
+			hasIO: !missingIO,
 		}
 		delta := Delta(thr.Counts)
 		if old, ok := tp.threads[thr.ThreadID]; ok {
@@ -291,12 +309,6 @@ func (t *Tracker) sample(p Proc, id ID, countersOnly bool) processSample {
 			log.Printf("can't read thread metrics for %+v: %v", id, err)
 		}
 		softerrors |= 1
-	}
-	for _, thread := range s.threads {
-		// The process stat already supplied the thread group leader's state.
-		if thread.ThreadID.Pid != id.Pid {
-			s.metrics.States.Add(thread.States)
-		}
 	}
 	s.errors.Partial = softerrors
 	return s
@@ -502,6 +514,7 @@ func (t *Tracker) Update(iter Iter) (CollectErrors, []Update, error) {
 	for _, tproc := range t.tracked {
 		if tproc != nil && tproc.grouped {
 			tp = append(tp, tproc.getUpdate())
+			tproc.wchans = nil // Only the returned update needs this scrape's counts.
 		}
 	}
 	return colErrs, tp, nil
