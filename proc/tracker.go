@@ -3,6 +3,7 @@ package proc
 import (
 	"fmt"
 	"log"
+	"maps"
 	"os/user"
 	"strconv"
 	"strings"
@@ -269,11 +270,11 @@ func (t *Tracker) sample(p Proc, id ID, countersOnly bool) processSample {
 	return processSample{metrics, threads, CollectErrors{Partial: softerrors}, true}
 }
 
-func (t *Tracker) collect(c candidate, group string, grouped bool, errs *CollectErrors) {
-	last := t.tracked[c.ID]
+func (t *Tracker) collect(tracked map[ID]*trackedProc, c candidate, group string, grouped bool, errs *CollectErrors) {
+	last := tracked[c.ID]
 	if !grouped {
 		if !t.shouldRecheck(c.StartTime) {
-			t.tracked[c.ID] = nil
+			tracked[c.ID] = nil
 			return
 		}
 		// Only previously grouped processes need baselines for a possible return.
@@ -290,13 +291,13 @@ func (t *Tracker) collect(c candidate, group string, grouped bool, errs *Collect
 	errs.Read += s.errors.Read
 	errs.Partial += s.errors.Partial
 	if !s.valid {
-		delete(t.tracked, c.ID)
+		delete(tracked, c.ID)
 		return
 	}
 	first := last == nil
 	if first {
 		last = &trackedProc{}
-		t.tracked[c.ID] = last
+		tracked[c.ID] = last
 	}
 	last.static, last.groupName, last.grouped = c.Static, group, grouped
 	last.update(c.Pid, s.metrics, s.threads)
@@ -320,13 +321,13 @@ func (t *Tracker) checkAncestry(c candidate, unmatched map[ID]candidate, errs *C
 		if t.debug {
 			log.Printf("matched as %q because child of %+v: %+v", parent.groupName, parentID, c.ID)
 		}
-		t.collect(c, parent.groupName, true, errs)
+		t.collect(t.tracked, c, parent.groupName, true, errs)
 		return
 	}
 	if t.debug {
 		log.Printf("ignoring unmatched proc with no matched parent: %+v", c.ID)
 	}
-	t.collect(c, "", false, errs)
+	t.collect(t.tracked, c, "", false, errs)
 }
 
 func (t *Tracker) lookupUid(uid int) string {
@@ -348,7 +349,7 @@ func (t *Tracker) lookupUid(uid int) string {
 
 // discover collects direct matches immediately. Only unmatched children have to
 // wait until the entire process list (including their ancestors) is known.
-func (t *Tracker) discover(iter Iter, unmatched map[ID]candidate, errs *CollectErrors) {
+func (t *Tracker) discover(iter Iter, newProcs map[ID]*trackedProc, unmatched map[ID]candidate, errs *CollectErrors) {
 	p := Proc(iter)
 	stable, canDefer := iter.(currentProcIter)
 	if canDefer {
@@ -363,17 +364,23 @@ func (t *Tracker) discover(iter Iter, unmatched map[ID]candidate, errs *CollectE
 	}
 	if old, ok := t.procIds[id.Pid]; ok && old.id != id {
 		delete(t.tracked, old.id)
+		delete(newProcs, old.id)
 		delete(unmatched, old.id)
 	}
 	t.procIds[id.Pid] = pidState{id: id, seen: t.scan}
-	last, known := t.tracked[id]
+	tracked := t.tracked
+	last, known := tracked[id]
+	if !known {
+		tracked = newProcs
+		last, known = tracked[id]
+	}
 	if known && last == nil {
 		return
 	}
 	c := candidate{ID: id, source: p}
 	if last != nil && !t.shouldRecheck(last.static.StartTime) {
 		c.Static = last.static
-		t.collect(c, last.groupName, last.grouped, errs)
+		t.collect(tracked, c, last.groupName, last.grouped, errs)
 		return
 	}
 	c.Static, err = p.GetStatic()
@@ -383,7 +390,7 @@ func (t *Tracker) discover(iter Iter, unmatched map[ID]candidate, errs *CollectE
 		}
 		if last != nil {
 			c.Static = last.static
-			t.collect(c, last.groupName, last.grouped, errs)
+			t.collect(tracked, c, last.groupName, last.grouped, errs)
 		}
 		return
 	}
@@ -403,11 +410,11 @@ func (t *Tracker) discover(iter Iter, unmatched map[ID]candidate, errs *CollectE
 		if t.debug {
 			log.Printf("matched as %q: %+v", group, id)
 		}
-		t.collect(c, group, true, errs)
+		t.collect(tracked, c, group, true, errs)
 		return
 	}
 	if !t.trackChildren {
-		t.collect(c, "", false, errs)
+		t.collect(tracked, c, "", false, errs)
 		return
 	}
 	if !canDefer {
@@ -433,13 +440,17 @@ func (t *Tracker) Update(iter Iter) (CollectErrors, []Update, error) {
 
 	t.scan++
 	var colErrs CollectErrors
+	// Register new processes only after Close succeeds, so a failed scan
+	// cannot consume their first counter increments.
+	newProcs := make(map[ID]*trackedProc)
 	unmatched := make(map[ID]candidate)
 	for iter.Next() {
-		t.discover(iter, unmatched, &colErrs)
+		t.discover(iter, newProcs, unmatched, &colErrs)
 	}
 	if err := iter.Close(); err != nil {
 		return colErrs, nil, fmt.Errorf("Error reading procs: %v", err)
 	}
+	maps.Copy(t.tracked, newProcs)
 	for pid, state := range t.procIds {
 		if state.seen != t.scan {
 			delete(t.tracked, state.id)

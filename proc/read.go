@@ -159,6 +159,8 @@ type (
 
 	// Iter is an iterator over a sequence of procs. Implementations can
 	// optionally provide CurrentProc() Proc to allow deferred metric reads.
+	// Without it, a child awaiting its parent's group must be sampled before
+	// Next, even if it ultimately inherits no group.
 	Iter interface {
 		// Next returns true if the iterator is not exhausted.
 		Next() bool

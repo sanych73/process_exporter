@@ -379,6 +379,25 @@ func TestTrackerCollectsOnlyGroupedProcesses(t *testing.T) {
 	}
 }
 
+func TestTrackerRegistersNewProcessOnlyAfterSuccessfulScan(t *testing.T) {
+	tr := NewTracker(newNamer("matched"), false, false, 0, false)
+	tr.firstUpdateAt = time.Unix(0, 0)
+	info := newProcStart(1, "matched", 1)
+	info.ReadBytes = 100
+	iter := procInfoIter(info)
+	iter.err = errors.New("incomplete scan")
+	if _, _, err := tr.Update(iter); err == nil {
+		t.Fatal("expected scan error")
+	}
+
+	info.ReadBytes = 130
+	_, updates, err := tr.Update(procInfoIter(info))
+	noerr(t, err)
+	if len(updates) != 1 || updates[0].Latest.ReadBytes != 130 {
+		t.Fatalf("updates = %+v, want all 130 bytes on the first successful scan", updates)
+	}
+}
+
 func TestTrackerChildrenWithCursorOnlyIterator(t *testing.T) {
 	// A library caller may implement Iter without supplying stable Proc handles.
 	type cursorOnly struct{ Iter }
