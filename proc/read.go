@@ -132,8 +132,8 @@ type (
 		GetThreads() ([]Thread, error)
 	}
 
-	// proccache implements the Proc interface by acting as wrapper for procfs.Proc
-	// that caches results of some reads.
+	// Each procfs scan creates a fresh cache per process or task. Only
+	// successful reads are shared between methods on the same handle.
 	proccache struct {
 		procfs.Proc
 		procid  *ID
@@ -141,7 +141,9 @@ type (
 		status  *procfs.ProcStatus
 		cmdline []string
 		cgroups []procfs.Cgroup
+		io      *procfs.ProcIO
 		fs      *FS
+		wchan   *string
 	}
 
 	proc struct {
@@ -352,6 +354,28 @@ func (p *proccache) getCmdLine() ([]string, error) {
 	return p.cmdline, nil
 }
 
+func (p *proccache) getWchan() (string, error) {
+	if p.wchan == nil {
+		wchan, err := p.Proc.Wchan()
+		if err != nil {
+			return "", err
+		}
+		p.wchan = &wchan
+	}
+	return *p.wchan, nil
+}
+
+func (p *proccache) getIo() (procfs.ProcIO, error) {
+	if p.io == nil {
+		io, err := p.Proc.IO()
+		if err != nil {
+			return procfs.ProcIO{}, err
+		}
+		p.io = &io
+	}
+	return *p.io, nil
+}
+
 // GetStatic returns the ProcStatic corresponding to this proc.
 func (p *proccache) GetStatic() (Static, error) {
 	// /proc/<pid>/cmdline is normally world-readable.
@@ -394,13 +418,9 @@ func (p *proccache) GetStatic() (Static, error) {
 	}, nil
 }
 
-func (p proc) GetCounts() (Counts, int, error) {
-	return p.readCounts()
-}
-
-// readCounts reads process counters and guarantees
+// GetCounts reads process counters and guarantees
 // that stat and status are populated in the cache on success.
-func (p *proccache) readCounts() (Counts, int, error) {
+func (p *proc) GetCounts() (Counts, int, error) {
 	stat, err := p.getStat()
 	if err != nil {
 		if err == os.ErrNotExist {
@@ -414,11 +434,9 @@ func (p *proccache) readCounts() (Counts, int, error) {
 		return Counts{}, 0, err
 	}
 
-	io, err := p.Proc.IO()
+	io, err := p.getIo()
 	softerrors := 0
 	if err != nil {
-		// procfs may return partially parsed counters on error.
-		io = procfs.ProcIO{}
 		softerrors++
 	}
 	return Counts{
@@ -433,11 +451,11 @@ func (p *proccache) readCounts() (Counts, int, error) {
 	}, softerrors, nil
 }
 
-func (p proc) GetWchan() (string, error) {
-	return p.Proc.Wchan()
+func (p *proc) GetWchan() (string, error) {
+	return p.getWchan()
 }
 
-func (p proc) GetStates() (States, error) {
+func (p *proc) GetStates() (States, error) {
 	stat, err := p.getStat()
 	if err != nil {
 		return States{}, err
@@ -468,15 +486,14 @@ func isKernelThread(stat procfs.ProcStat) bool {
 	return stat.Flags&pfKthread != 0
 }
 
-// GetMetrics returns the current metrics for the proc.  The results are
-// not cached.
-func (p proc) GetMetrics() (Metrics, int, error) {
-	counts, softerrors, err := p.readCounts()
+// GetMetrics reuses stat, status, io and wchan for this process handle.
+func (p *proc) GetMetrics() (Metrics, int, error) {
+	counts, softerrors, err := p.GetCounts()
 	if err != nil {
 		return Metrics{}, 0, err
 	}
 
-	// readCounts populated both fields in this sample's cache.
+	// GetCounts populated both fields in this sample's cache.
 	stat := *p.stat
 	status := p.status
 	states, _ := p.GetStates()
@@ -529,20 +546,20 @@ func (p proc) GetMetrics() (Metrics, int, error) {
 	}, softerrors, nil
 }
 
-func (p proc) GetThreads() ([]Thread, error) {
+func (p *proc) GetThreads() ([]Thread, error) {
 	return p.readThreads(false)
 }
 
 // A temporarily ungrouped process needs counter baselines, not gauges.
-func (p proc) counterMetrics() (Metrics, int, error) {
-	counts, partial, err := p.readCounts()
+func (p *proc) counterMetrics() (Metrics, int, error) {
+	counts, partial, err := p.GetCounts()
 	if err != nil {
 		return Metrics{}, 0, err
 	}
 	return Metrics{Counts: counts, NumThreads: uint64(p.stat.NumThreads)}, partial, nil
 }
 
-func (p proc) readThreads(countersOnly bool) ([]Thread, error) {
+func (p *proc) readThreads(countersOnly bool) ([]Thread, error) {
 	tasks, err := p.fs.AllThreads(p.PID)
 	if err != nil {
 		return nil, err
@@ -555,7 +572,7 @@ func (p proc) readThreads(countersOnly bool) ([]Thread, error) {
 	threads := make([]Thread, 0, len(tasks))
 	for _, task := range tasks {
 		t := proc{proccache{Proc: task, fs: p.fs}}
-		counts, _, err := t.readCounts()
+		counts, _, err := t.GetCounts()
 		if err != nil {
 			continue
 		}

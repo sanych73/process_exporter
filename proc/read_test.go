@@ -103,6 +103,57 @@ func TestReadFixture(t *testing.T) {
 	}
 }
 
+func TestProcessCachePerScan(t *testing.T) {
+	dir := t.TempDir()
+	writeProcFixture(t, dir, "1077936128")
+	fs, err := NewFS(dir, false)
+	noerr(t, err)
+	nextScan := func() Iter {
+		procs := fs.AllProcs()
+		if !procs.Next() {
+			t.Fatal("no process in fixture")
+		}
+		return procs
+	}
+
+	first := nextScan()
+	counts, partial, err := first.GetCounts()
+	noerr(t, err)
+	wchan, err := first.GetWchan()
+	noerr(t, err)
+	if partial != 0 || counts.ReadBytes == 0 || wchan != "" {
+		t.Fatal("expected readable I/O and an empty wait channel")
+	}
+
+	pdir := filepath.Join(dir, "14804")
+	const io = "rchar: 0\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: 0\nwrite_bytes: 0\ncancelled_write_bytes: 0\n"
+	noerr(t, os.WriteFile(filepath.Join(pdir, "io"), []byte(io), 0o644))
+	noerr(t, os.WriteFile(filepath.Join(pdir, "wchan"), []byte("futex_wait"), 0o644))
+	metrics, partial, err := first.GetMetrics()
+	noerr(t, err)
+	noerr(t, first.Close())
+	if partial != 0 || metrics.Counts != counts || metrics.Wchan != wchan {
+		t.Errorf("same scan did not reuse values: %+v, partial=%d", metrics, partial)
+	}
+
+	second := nextScan()
+	metrics, partial, err = second.GetMetrics()
+	noerr(t, err)
+	if partial != 0 || metrics.ReadBytes != 0 || metrics.Wchan != "futex_wait" {
+		t.Errorf("new scan did not refresh values: %+v, partial=%d", metrics, partial)
+	}
+	noerr(t, os.Remove(filepath.Join(pdir, "io")))
+	noerr(t, os.Remove(filepath.Join(pdir, "wchan")))
+	counts, partial, err = second.GetCounts()
+	noerr(t, err)
+	wchan, err = second.GetWchan()
+	noerr(t, err)
+	noerr(t, second.Close())
+	if partial != 0 || counts != metrics.Counts || wchan != metrics.Wchan {
+		t.Errorf("GetMetrics did not populate cache: %+v, wchan=%q, partial=%d", counts, wchan, partial)
+	}
+}
+
 func TestTruncatedIO(t *testing.T) {
 	dir := t.TempDir()
 	writeProcFixture(t, dir, "1077936128")
