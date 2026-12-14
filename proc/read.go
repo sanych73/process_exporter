@@ -231,11 +231,11 @@ func (c *Counts) Add(c2 Delta) {
 func (c Counts) Sub(c2 Counts) Delta {
 	c.CPUUserTime -= c2.CPUUserTime
 	c.CPUSystemTime -= c2.CPUSystemTime
-	c.ReadBytes -= c2.ReadBytes
-	c.WriteBytes -= c2.WriteBytes
+	// A counter reset establishes a new baseline without an unsigned spike.
+	c.ReadBytes = max(c.ReadBytes, c2.ReadBytes) - c2.ReadBytes
+	c.WriteBytes = max(c.WriteBytes, c2.WriteBytes) - c2.WriteBytes
 	c.MajorPageFaults -= c2.MajorPageFaults
 	c.MinorPageFaults -= c2.MinorPageFaults
-	// A counter reset establishes a new baseline without an unsigned spike.
 	c.CtxSwitchVoluntary = max(c.CtxSwitchVoluntary, c2.CtxSwitchVoluntary) - c2.CtxSwitchVoluntary
 	c.CtxSwitchNonvoluntary = max(c.CtxSwitchNonvoluntary, c2.CtxSwitchNonvoluntary) - c2.CtxSwitchNonvoluntary
 	return Delta(c)
@@ -547,7 +547,8 @@ func (p *proc) GetMetrics() (Metrics, int, error) {
 }
 
 func (p *proc) GetThreads() ([]Thread, error) {
-	return p.readThreads(false)
+	threads, _, err := p.readThreads(false)
+	return threads, err
 }
 
 // A temporarily ungrouped process needs counter baselines, not gauges.
@@ -559,22 +560,29 @@ func (p *proc) counterMetrics() (Metrics, int, error) {
 	return Metrics{Counts: counts, NumThreads: uint64(p.stat.NumThreads)}, partial, nil
 }
 
-func (p *proc) readThreads(countersOnly bool) ([]Thread, error) {
+// missingIO is indexed like threads and allocated only on a failed I/O read.
+func (p *proc) readThreads(countersOnly bool) (threads []Thread, missingIO []bool, err error) {
 	tasks, err := p.fs.AllThreads(p.PID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The leader's state is already available from the process stat.
 	if len(tasks) == 1 && tasks[0].PID == p.PID {
-		return nil, nil
+		return nil, nil, nil
 	}
 
-	threads := make([]Thread, 0, len(tasks))
+	threads = make([]Thread, 0, len(tasks))
 	for _, task := range tasks {
 		t := proc{proccache{Proc: task, fs: p.fs}}
 		counts, _, err := t.GetCounts()
 		if err != nil {
 			continue
+		}
+		if t.io == nil {
+			if missingIO == nil {
+				missingIO = make([]bool, len(tasks))
+			}
+			missingIO[len(threads)] = true
 		}
 
 		thread := Thread{
@@ -590,10 +598,10 @@ func (p *proc) readThreads(countersOnly bool) ([]Thread, error) {
 	}
 	// A lone leader adds no thread details, but a lone worker still has a state.
 	if len(threads) == 0 || (len(threads) == 1 && threads[0].Pid == p.PID) {
-		return nil, nil
+		return nil, nil, nil
 	}
 
-	return threads, nil
+	return threads, missingIO, nil
 }
 
 // See https://github.com/prometheus/procfs/blob/master/proc_stat.go for details on userHZ.

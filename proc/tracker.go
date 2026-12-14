@@ -56,10 +56,12 @@ type (
 	}
 
 	processSample struct {
-		metrics Metrics
-		threads []Thread
-		errors  CollectErrors
-		valid   bool
+		metrics         Metrics
+		threads         []Thread
+		missingIO       bool
+		missingThreadIO []bool
+		errors          CollectErrors
+		valid           bool
 	}
 
 	// Delta is an alias of Counts used to signal that its contents are not
@@ -72,6 +74,7 @@ type (
 		latest Delta
 		sample uint64
 		wchan  string
+		hasIO  bool
 	}
 
 	// trackedProc accumulates metrics for a process, as well as
@@ -80,6 +83,7 @@ type (
 		// static
 		static  Static
 		metrics Metrics
+		hasIO   bool
 		// lastaccum is the increment to the counters seen in the last update.
 		lastaccum Delta
 		// groupName is the tag for this proc given by the namer.
@@ -186,15 +190,28 @@ func (t *Tracker) shouldRecheck(startTime time.Time) bool {
 	return t.recheck && (t.recheckTimeLimit == 0 || time.Since(startTime) < t.recheckTimeLimit)
 }
 
-func (tp *trackedProc) update(pid int, metrics Metrics, threads []Thread) {
-	tp.lastaccum = metrics.Counts.Sub(tp.metrics.Counts)
-	tp.metrics = metrics
+// Keep the last readable I/O counters across gaps. If the first read failed,
+// the first successful read establishes a baseline, not a lifetime increment.
+func (tp *trackedProc) updateCounts(current *Counts, previous Counts, missingIO, hadIO bool) (Delta, bool) {
+	if missingIO {
+		current.ReadBytes, current.WriteBytes = previous.ReadBytes, previous.WriteBytes
+		// Don't charge unobserved work outside a group to a later match.
+		hadIO = hadIO && tp.grouped
+	} else if !hadIO {
+		previous.ReadBytes, previous.WriteBytes = current.ReadBytes, current.WriteBytes
+	}
+	return current.Sub(previous), hadIO || !missingIO
+}
+
+func (tp *trackedProc) update(pid int, s processSample) {
+	tp.lastaccum, tp.hasIO = tp.updateCounts(&s.metrics.Counts, tp.metrics.Counts, s.missingIO, tp.hasIO)
+	tp.metrics = s.metrics
 
 	previousThreadSample := tp.threadSample
 	tp.threadSample++
 
-	if len(threads) < 2 {
-		if metrics.NumThreads <= 1 {
+	if len(s.threads) < 2 {
+		if s.metrics.NumThreads <= 1 {
 			tp.threads = nil
 		}
 		return
@@ -202,11 +219,15 @@ func (tp *trackedProc) update(pid int, metrics Metrics, threads []Thread) {
 	if tp.threads == nil {
 		tp.threads = make(map[ThreadID]trackedThread)
 	}
-	for _, thr := range threads {
-		tt := trackedThread{thr.ThreadName, thr.Counts, Delta{}, tp.threadSample, thr.Wchan}
+	for i, thr := range s.threads {
+		missingIO := s.missingThreadIO != nil && s.missingThreadIO[i]
+		tt := trackedThread{
+			name: thr.ThreadName, accum: thr.Counts, sample: tp.threadSample,
+			wchan: thr.Wchan, hasIO: !missingIO,
+		}
 		delta := Delta(thr.Counts)
 		if old, ok := tp.threads[thr.ThreadID]; ok {
-			delta = thr.Counts.Sub(old.accum)
+			delta, tt.hasIO = tp.updateCounts(&tt.accum, old.accum, missingIO, old.hasIO)
 			if old.sample == previousThreadSample {
 				tt.latest = delta
 			}
@@ -220,7 +241,7 @@ func (tp *trackedProc) update(pid int, metrics Metrics, threads []Thread) {
 	}
 
 	// Keep baselines for threads that an incomplete snapshot may have skipped.
-	if uint64(len(threads)) == metrics.NumThreads {
+	if uint64(len(s.threads)) == s.metrics.NumThreads {
 		for id, tt := range tp.threads {
 			if tt.sample != tp.threadSample {
 				delete(tp.threads, id)
@@ -230,8 +251,9 @@ func (tp *trackedProc) update(pid int, metrics Metrics, threads []Thread) {
 }
 
 func (t *Tracker) sample(p Proc, id ID, countersOnly bool) processSample {
-	getMetrics, getThreads := p.GetMetrics, p.GetThreads
-	if reader, ok := p.(*proc); ok {
+	getMetrics := p.GetMetrics
+	reader, ok := p.(*proc)
+	if ok {
 		// Usually cached. For a deferred /proc read, verify that the PID
 		// still denotes the process for which we resolved the parent.
 		if current, err := reader.GetProcID(); err != nil || current != id {
@@ -239,7 +261,6 @@ func (t *Tracker) sample(p Proc, id ID, countersOnly bool) processSample {
 		}
 		if countersOnly {
 			getMetrics = reader.counterMetrics
-			getThreads = func() ([]Thread, error) { return reader.readThreads(true) }
 		}
 	}
 	metrics, softerrors, err := getMetrics()
@@ -254,20 +275,31 @@ func (t *Tracker) sample(p Proc, id ID, countersOnly bool) processSample {
 		return result
 	}
 
-	threads, err := getThreads()
+	s := processSample{metrics: metrics, valid: true}
+	if ok {
+		// Other partial failures (e.g. smaps) do not invalidate I/O.
+		s.missingIO = reader.io == nil
+		s.threads, s.missingThreadIO, err = reader.readThreads(countersOnly)
+		if s.missingThreadIO != nil {
+			softerrors |= 1
+		}
+	} else {
+		s.threads, err = p.GetThreads()
+	}
 	if err != nil {
 		if t.debug {
 			log.Printf("can't read thread metrics for %+v: %v", id, err)
 		}
 		softerrors |= 1
 	}
-	for _, thread := range threads {
+	for _, thread := range s.threads {
 		// The process stat already supplied the thread group leader's state.
 		if thread.ThreadID.Pid != id.Pid {
-			metrics.States.Add(thread.States)
+			s.metrics.States.Add(thread.States)
 		}
 	}
-	return processSample{metrics, threads, CollectErrors{Partial: softerrors}, true}
+	s.errors.Partial = softerrors
+	return s
 }
 
 func (t *Tracker) collect(tracked map[ID]*trackedProc, c candidate, group string, grouped bool, errs *CollectErrors) {
@@ -296,11 +328,13 @@ func (t *Tracker) collect(tracked map[ID]*trackedProc, c candidate, group string
 	}
 	first := last == nil
 	if first {
-		last = &trackedProc{}
+		// A new process started after tracking began contributes its first
+		// valid sample in full, provided I/O is readable at discovery.
+		last = &trackedProc{hasIO: !s.missingIO}
 		tracked[c.ID] = last
 	}
 	last.static, last.groupName, last.grouped = c.Static, group, grouped
-	last.update(c.Pid, s.metrics, s.threads)
+	last.update(c.Pid, s)
 	if first && !c.StartTime.After(t.firstUpdateAt) {
 		last.lastaccum = Delta{}
 	}
