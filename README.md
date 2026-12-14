@@ -264,7 +264,11 @@ says
 
 but I would take it with a grain of salt.
 
-As `/proc/[pid]/io` are set by the kernel as read only to the process' user (see #137), to get these values you should run `process_exporter` either as that user or as `root`. Otherwise, we can't read these values and you'll get a constant 0 in the metric.
+Reading `/proc/[pid]/io` may require running as the process owner or as `root`
+(see #137). If an I/O read fails, the process or thread contributes no bytes
+for that scrape. When reads resume, both byte counters use the last successful
+sample as their baseline. If there was no readable sample, the first successful
+read establishes the baseline. A decrease resets only the affected counter.
 
 ### write_bytes_total counter
 
@@ -349,6 +353,12 @@ group, the sum across states equals `num_threads`. The two can differ if
 threads start, exit, or cannot be read during a scrape.
 
 The extra label `state` can have these values: `Running`, `Sleeping`, `Waiting`, `Zombie`, `Other`.
+
+### threads_wchan gauge
+
+Number of threads waiting on each reported kernel wait channel. The process
+and its main thread represent the same task and count only once. Other
+threads waiting on the same channel each contribute to its count.
 
 ## Group Thread Metrics
 
