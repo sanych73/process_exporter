@@ -388,6 +388,14 @@ Same as minor_page_faults_total, but broken down per-thread subgroup.
 
 Same as context_switches_total, but broken down per-thread subgroup.
 
+## Process read errors
+
+`namedprocess_scrape_procread_errors` counts failures to collect required
+process metrics at startup and on each scrape. An unreadable `/proc/<pid>/status`
+counts even when first read for matching. A missing `status` after process exit
+and intentionally skipped reads do not count. Partial failures such as
+unreadable I/O counters are reported by `namedprocess_scrape_partial_errors`.
+
 ## Instrumentation cost
 
 process_exporter will consume CPU in proportion to the number of processes in

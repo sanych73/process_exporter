@@ -459,6 +459,36 @@ func TestTrackerDeferredReadRejectsReusedPID(t *testing.T) {
 	}
 }
 
+func TestTrackerStatusReadErrors(t *testing.T) {
+	dir := t.TempDir()
+	writeProcFixture(t, dir, "1077936128")
+	pdir := filepath.Join(dir, "14804")
+	noerr(t, os.Mkdir(filepath.Join(pdir, "task"), 0o755))
+	fs, err := NewFS(dir, false)
+	noerr(t, err)
+	tr := NewTracker(newNamer("process-exporte"), true, true, 0, false)
+	check := func(want CollectErrors, count int) {
+		t.Helper()
+		got, updates, err := tr.Update(fs.AllProcs())
+		noerr(t, err)
+		if got != want || len(updates) != count {
+			t.Fatalf("got errors %+v and %d updates, want %+v and %d updates", got, len(updates), want, count)
+		}
+	}
+	status := filepath.Join(pdir, "status")
+	// First discovery, then recheck of the successfully tracked process.
+	for range 2 {
+		noerr(t, os.Rename(status, status+".saved"))
+		// A directory fails to read as a file even when running as root.
+		noerr(t, os.Mkdir(status, 0o755))
+		check(CollectErrors{Read: 1}, 0)
+		noerr(t, os.Remove(status))
+		check(CollectErrors{}, 0) // missing status after exit
+		noerr(t, os.Rename(status+".saved", status))
+		check(CollectErrors{}, 1)
+	}
+}
+
 func TestTrackerRecheckReadsOnlyCounterBaselinesWhileUngrouped(t *testing.T) {
 	dir := t.TempDir()
 	writeProcFixture(t, dir, "1077936128")

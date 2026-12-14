@@ -1,8 +1,10 @@
 package proc
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/prometheus/procfs"
@@ -11,6 +13,9 @@ import (
 // ErrProcNotExist indicates a process couldn't be read because it doesn't exist,
 // typically because it disappeared while we were reading it.
 var ErrProcNotExist = fmt.Errorf("process does not exist")
+
+// Both matching and metric collection require status.
+var errReadStatus = errors.New("error reading status file")
 
 type (
 	// ID uniquely identifies a process.
@@ -302,7 +307,10 @@ func (p *proccache) getStatus() (procfs.ProcStatus, error) {
 	if p.status == nil {
 		status, err := p.Proc.NewStatus()
 		if err != nil {
-			return procfs.ProcStatus{}, err
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+				return procfs.ProcStatus{}, ErrProcNotExist
+			}
+			return procfs.ProcStatus{}, fmt.Errorf("%w: %w", errReadStatus, err)
 		}
 		p.status = &status
 	}
@@ -427,10 +435,7 @@ func (p *proccache) readCounts() (Counts, int, error) {
 
 	status, err := p.getStatus()
 	if err != nil {
-		if err == os.ErrNotExist {
-			err = ErrProcNotExist
-		}
-		return Counts{}, 0, fmt.Errorf("error reading status file: %v", err)
+		return Counts{}, 0, err
 	}
 
 	io, err := p.getIo()
