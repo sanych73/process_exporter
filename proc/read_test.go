@@ -103,6 +103,24 @@ func TestReadFixture(t *testing.T) {
 	}
 }
 
+func TestTruncatedIO(t *testing.T) {
+	dir := t.TempDir()
+	writeProcFixture(t, dir, "1077936128")
+	const truncated = "rchar: 0\nwchar: 0\nsyscr: 0\nsyscw: 0\nread_bytes: 123\n"
+	noerr(t, os.WriteFile(filepath.Join(dir, "14804", "io"), []byte(truncated), 0o644))
+
+	procs := allprocs(dir)
+	if !procs.Next() {
+		t.Fatal("no process in fixture")
+	}
+	metrics, partial, err := procs.GetMetrics()
+	noerr(t, err)
+	noerr(t, procs.Close())
+	if partial != 1 || metrics.ReadBytes != 0 || metrics.WriteBytes != 0 {
+		t.Errorf("truncated io: partial=%d read=%d write=%d", partial, metrics.ReadBytes, metrics.WriteBytes)
+	}
+}
+
 func TestReadUSS(t *testing.T) {
 	dir := t.TempDir()
 	writeProcFixture(t, dir, "1077936128")

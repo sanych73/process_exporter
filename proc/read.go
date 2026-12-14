@@ -141,9 +141,7 @@ type (
 		status  *procfs.ProcStatus
 		cmdline []string
 		cgroups []procfs.Cgroup
-		io      *procfs.ProcIO
 		fs      *FS
-		wchan   *string
 	}
 
 	proc struct {
@@ -293,7 +291,7 @@ func (p *proccache) GetPid() int {
 
 func (p *proccache) getStat() (procfs.ProcStat, error) {
 	if p.stat == nil {
-		stat, err := p.Proc.NewStat()
+		stat, err := p.Proc.Stat()
 		if err != nil {
 			return procfs.ProcStat{}, err
 		}
@@ -352,28 +350,6 @@ func (p *proccache) getCmdLine() ([]string, error) {
 		p.cmdline = cmdline
 	}
 	return p.cmdline, nil
-}
-
-func (p *proccache) getWchan() (string, error) {
-	if p.wchan == nil {
-		wchan, err := p.Proc.Wchan()
-		if err != nil {
-			return "", err
-		}
-		p.wchan = &wchan
-	}
-	return *p.wchan, nil
-}
-
-func (p *proccache) getIo() (procfs.ProcIO, error) {
-	if p.io == nil {
-		io, err := p.Proc.IO()
-		if err != nil {
-			return procfs.ProcIO{}, err
-		}
-		p.io = &io
-	}
-	return *p.io, nil
 }
 
 // GetStatic returns the ProcStatic corresponding to this proc.
@@ -438,9 +414,11 @@ func (p *proccache) readCounts() (Counts, int, error) {
 		return Counts{}, 0, err
 	}
 
-	io, err := p.getIo()
+	io, err := p.Proc.IO()
 	softerrors := 0
 	if err != nil {
+		// procfs may return partially parsed counters on error.
+		io = procfs.ProcIO{}
 		softerrors++
 	}
 	return Counts{
@@ -456,7 +434,7 @@ func (p *proccache) readCounts() (Counts, int, error) {
 }
 
 func (p proc) GetWchan() (string, error) {
-	return p.getWchan()
+	return p.Proc.Wchan()
 }
 
 func (p proc) GetStates() (States, error) {
@@ -509,12 +487,12 @@ func (p proc) GetMetrics() (Metrics, int, error) {
 		softerrors |= 1
 	}
 
-	limits, err := p.Proc.NewLimits()
+	limits, err := p.Proc.Limits()
 	if err != nil {
 		return Metrics{}, 0, err
 	}
 
-	wchan, err := p.getWchan()
+	wchan, err := p.GetWchan()
 	if err != nil {
 		softerrors |= 1
 	}
@@ -611,7 +589,7 @@ func NewFS(mountPoint string, debug bool) (*FS, error) {
 	if err != nil {
 		return nil, err
 	}
-	stat, err := fs.NewStat()
+	stat, err := fs.Stat()
 	if err != nil {
 		return nil, err
 	}
