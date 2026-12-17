@@ -426,7 +426,8 @@ func (it beforeResolveIter) Close() error {
 	return it.procIterator.Close()
 }
 
-func TestTrackerDeferredReadRejectsReusedPID(t *testing.T) {
+func newFamilyFixture(t *testing.T) (*FS, string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	writeProcFixture(t, dir, "1077936128")
 	// The fixture process is a child of PID 10884.
@@ -440,6 +441,13 @@ func TestTrackerDeferredReadRejectsReusedPID(t *testing.T) {
 	noerr(t, os.WriteFile(filepath.Join(parent, "stat"), []byte(strings.Join(fields, " ")), 0o644))
 
 	fs, err := NewFS(dir, false)
+	noerr(t, err)
+	return fs, parent, pdir
+}
+
+func TestTrackerDeferredReadRejectsReusedPID(t *testing.T) {
+	fs, _, pdir := newFamilyFixture(t)
+	stat, err := os.ReadFile(filepath.Join(pdir, "stat"))
 	noerr(t, err)
 	tr := NewTracker(newNamer("parent"), true, false, 0, false)
 	iter := beforeResolveIter{fs.AllProcs().(*procIterator), func() {

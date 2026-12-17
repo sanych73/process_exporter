@@ -66,6 +66,8 @@ a direct match can inherit their ancestor's current group. A process without
 an eligible group stops contributing metrics until it matches again.
 Use -recheck-with-time-limit to limit this behavior to a duration after each
 process starts.
+If a new child's group cannot be determined because its parent was unreadable,
+the exporter retries on the next scan even when `-recheck` is disabled.
 
 -procnames is intended as a quick alternative to using a config file.  Details
 in the following section.
@@ -359,6 +361,8 @@ The extra label `state` can have these values: `Running`, `Sleeping`, `Waiting`,
 Number of threads waiting on each reported kernel wait channel. The process
 and its main thread represent the same task and count only once. Other
 threads waiting on the same channel each contribute to its count.
+Invalid UTF-8 in a wait channel is normalized before aggregation, as for
+group and thread names.
 
 ## Group Thread Metrics
 
@@ -403,10 +407,16 @@ Same as context_switches_total, but broken down per-thread subgroup.
 ## Process read errors
 
 `namedprocess_scrape_procread_errors` counts failures to collect required
-process metrics at startup and on each scrape. An unreadable `/proc/<pid>/status`
-counts even when first read for matching. A missing `status` after process exit
-and intentionally skipped reads do not count. Partial failures such as
-unreadable I/O counters are reported by `namedprocess_scrape_partial_errors`.
+process metrics at startup and on each scrape. Unreadable `/proc/<pid>/stat`
+and `status` files count even during matching. Process exits and intentionally
+skipped reads do not count. Partial failures such as unreadable I/O counters
+or a malformed task status are reported by `namedprocess_scrape_partial_errors`.
+
+If a required read fails, the process is omitted from that scrape. When the
+same PID and start time are observed again, the exporter uses the last
+successful sample as the counter baseline. A failed sample while the process
+was outside all groups makes the next successful sample a fresh baseline.
+Decreases in CPU time or page faults reset only the affected counter.
 
 ## Instrumentation cost
 

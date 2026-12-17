@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -229,13 +230,14 @@ func (c *Counts) Add(c2 Delta) {
 
 // Sub subtracts c2 from the counts.
 func (c Counts) Sub(c2 Counts) Delta {
-	c.CPUUserTime -= c2.CPUUserTime
-	c.CPUSystemTime -= c2.CPUSystemTime
-	// A counter reset establishes a new baseline without an unsigned spike.
+	// Reset each decreasing counter independently, without a negative delta
+	// or an unsigned spike. The caller stores the new sample as the baseline.
+	c.CPUUserTime = max(c.CPUUserTime, c2.CPUUserTime) - c2.CPUUserTime
+	c.CPUSystemTime = max(c.CPUSystemTime, c2.CPUSystemTime) - c2.CPUSystemTime
 	c.ReadBytes = max(c.ReadBytes, c2.ReadBytes) - c2.ReadBytes
 	c.WriteBytes = max(c.WriteBytes, c2.WriteBytes) - c2.WriteBytes
-	c.MajorPageFaults -= c2.MajorPageFaults
-	c.MinorPageFaults -= c2.MinorPageFaults
+	c.MajorPageFaults = max(c.MajorPageFaults, c2.MajorPageFaults) - c2.MajorPageFaults
+	c.MinorPageFaults = max(c.MinorPageFaults, c2.MinorPageFaults) - c2.MinorPageFaults
 	c.CtxSwitchVoluntary = max(c.CtxSwitchVoluntary, c2.CtxSwitchVoluntary) - c2.CtxSwitchVoluntary
 	c.CtxSwitchNonvoluntary = max(c.CtxSwitchNonvoluntary, c2.CtxSwitchNonvoluntary) - c2.CtxSwitchNonvoluntary
 	return Delta(c)
@@ -291,9 +293,27 @@ func (p *proccache) GetPid() int {
 	return p.Proc.PID
 }
 
+// procfs v0.23.0 can index past the end of a truncated stat or an
+// oversized Uid/Gid list in status. Isolate just those parser calls.
+func readProcFile[T any](read func() (T, error)) (value T, err error) {
+	defer func() {
+		if cause := recover(); cause != nil {
+			if _, ok := cause.(runtime.Error); !ok {
+				panic(cause)
+			}
+			err = fmt.Errorf("%w: %v", procfs.ErrFileParse, cause)
+		}
+	}()
+	return read()
+}
+
+func processGone(err error) bool {
+	return errors.Is(err, ErrProcNotExist) || errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
 func (p *proccache) getStat() (procfs.ProcStat, error) {
 	if p.stat == nil {
-		stat, err := p.Proc.Stat()
+		stat, err := readProcFile(p.Proc.Stat)
 		if err != nil {
 			return procfs.ProcStat{}, err
 		}
@@ -305,9 +325,9 @@ func (p *proccache) getStat() (procfs.ProcStat, error) {
 
 func (p *proccache) getStatus() (procfs.ProcStatus, error) {
 	if p.status == nil {
-		status, err := p.Proc.NewStatus()
+		status, err := readProcFile(p.Proc.NewStatus)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			if processGone(err) {
 				return procfs.ProcStatus{}, ErrProcNotExist
 			}
 			return procfs.ProcStatus{}, fmt.Errorf("%w: %w", errReadStatus, err)
@@ -429,10 +449,10 @@ func (p *proc) GetCounts() (Counts, int, error) {
 func (p *proc) readCounts(full bool) (Counts, int, error) {
 	stat, err := p.getStat()
 	if err != nil {
-		if err == os.ErrNotExist {
-			err = ErrProcNotExist
+		if processGone(err) {
+			return Counts{}, 0, ErrProcNotExist
 		}
-		return Counts{}, 0, fmt.Errorf("error reading stat file: %v", err)
+		return Counts{}, 0, fmt.Errorf("error reading stat file: %w", err)
 	}
 
 	status, err := p.getStatus()
@@ -556,8 +576,11 @@ func (p *proc) GetMetrics() (Metrics, int, error) {
 }
 
 func (p *proc) GetThreads() ([]Thread, error) {
-	threads, _, err := p.readThreads(false, true)
-	return threads, err
+	s, err := p.readThreads(false, true)
+	if len(s.threads) == 1 && s.threads[0].Pid == p.PID {
+		return nil, err
+	}
+	return s.threads, err
 }
 
 // A temporarily ungrouped process needs counter baselines, not gauges.
@@ -569,29 +592,45 @@ func (p *proc) counterMetrics() (Metrics, int, error) {
 	return Metrics{Counts: counts, NumThreads: uint64(p.stat.NumThreads)}, partial, nil
 }
 
-// missingIO is indexed like threads and allocated only on a failed I/O read.
-func (p *proc) readThreads(countersOnly, trackThreads bool) (threads []Thread, missingIO []bool, err error) {
+type threadSnapshot struct {
+	threads         []Thread
+	missingThreadIO []bool // Indexed like threads; allocated only on failure.
+	listed          bool
+	partial         bool
+	unreadable      map[int]bool // Listed TIDs for which we need the previous baseline.
+}
+
+func (p *proc) readThreads(countersOnly, trackThreads bool) (threadSnapshot, error) {
 	tasks, err := p.fs.AllThreads(p.PID)
 	if err != nil {
-		return nil, nil, err
+		return threadSnapshot{}, err
 	}
+	s := threadSnapshot{listed: true}
 	// The leader's state is already available from the process stat.
 	if len(tasks) == 1 && tasks[0].PID == p.PID {
-		return nil, nil, nil
+		return s, nil
 	}
 
-	threads = make([]Thread, 0, len(tasks))
+	s.threads = make([]Thread, 0, len(tasks))
 	for _, task := range tasks {
 		t := proc{proccache{Proc: task, fs: p.fs}}
 		counts, _, err := t.readCounts(trackThreads)
 		if err != nil {
+			if !processGone(err) {
+				s.partial = true
+			}
+			if s.unreadable == nil {
+				s.unreadable = make(map[int]bool)
+			}
+			s.unreadable[task.PID] = true
 			continue
 		}
 		if trackThreads && t.io == nil {
-			if missingIO == nil {
-				missingIO = make([]bool, len(tasks))
+			s.partial = true
+			if s.missingThreadIO == nil {
+				s.missingThreadIO = make([]bool, len(tasks))
 			}
-			missingIO[len(threads)] = true
+			s.missingThreadIO[len(s.threads)] = true
 		}
 
 		thread := Thread{
@@ -605,14 +644,13 @@ func (p *proc) readThreads(countersOnly, trackThreads bool) (threads []Thread, m
 			thread.Wchan, _ = t.GetWchan()
 			thread.States, _ = t.GetStates()
 		}
-		threads = append(threads, thread)
+		s.threads = append(s.threads, thread)
 	}
-	// A lone leader adds no thread details, but a lone worker still has a state.
-	if len(threads) == 0 || (len(threads) == 1 && threads[0].Pid == p.PID) {
-		return nil, nil, nil
+	if len(s.threads) == 0 {
+		s.threads = nil
 	}
 
-	return threads, missingIO, nil
+	return s, nil
 }
 
 // See https://github.com/prometheus/procfs/blob/master/proc_stat.go for details on userHZ.
