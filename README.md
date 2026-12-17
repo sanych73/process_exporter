@@ -362,13 +362,15 @@ threads waiting on the same channel each contribute to its count.
 
 ## Group Thread Metrics
 
-Since publishing thread metrics adds a lot of overhead, use the `-threads` command-line argument to disable them, 
-if necessary.
+Use `-threads=false` to skip the breakdown by thread name and reads of
+`/proc/[pid]/task/[tid]/io`. Skipped reads do not count as partial scrape
+errors. Group I/O counters still come from `/proc/[pid]/io`.
+The exporter still scans tasks for group states, context switches and wait
+channels. The group thread count is also available in both modes.
 
 All these metrics start with `namedprocess_namegroup_` and have at minimum
-the labels `groupname` and `threadname`.  `threadname` is field comm(2) from
-/proc/[pid]/stat.  Just as groupname breaks the set of processes down into
-groups, threadname breaks a given process group down into subgroups.
+the labels `groupname` and `threadname`. Within each process group, threads
+are grouped by `threadname`, the `comm` field (2) of `/proc/[pid]/task/[tid]/stat`.
 
 ### thread_count gauge
 

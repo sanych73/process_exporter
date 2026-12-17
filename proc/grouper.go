@@ -50,14 +50,18 @@ type (
 // a unique name/numthreads combination for each group.
 func lessThreads(x, y Threads) bool { return seq.Compare(x, y) < 0 }
 
-// NewGrouper creates a grouper.
+// NewGrouper creates a grouper. Disabling trackThreads omits the breakdown
+// by thread name while retaining group metrics derived from individual tasks.
 func NewGrouper(namer common.MatchNamer, trackChildren, trackThreads, recheck bool, recheckTimeLimit time.Duration, debug bool, removeEmptyGroups bool) *Grouper {
 	g := Grouper{
 		groupAccum:        make(map[string]Counts),
-		threadAccum:       make(map[string]map[string]Threads),
 		tracker:           NewTracker(namer, trackChildren, recheck, recheckTimeLimit, debug),
 		debug:             debug,
 		removeEmptyGroups: removeEmptyGroups,
+	}
+	g.tracker.trackThreads = trackThreads
+	if trackThreads {
+		g.threadAccum = make(map[string]map[string]Threads)
 	}
 	return &g
 }
@@ -132,7 +136,9 @@ func (g *Grouper) groups(tracked []Update) GroupByName {
 			group.Counts.Add(Delta(oldcounts))
 		}
 		g.groupAccum[gname] = group.Counts
-		group.Threads = g.threads(gname, threadsByGroup[gname])
+		if g.tracker.trackThreads {
+			group.Threads = g.threads(gname, threadsByGroup[gname])
+		}
 		groups[gname] = group
 	}
 
