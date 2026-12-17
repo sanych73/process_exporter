@@ -301,7 +301,7 @@ func (t *Tracker) sample(p Proc, id ID, countersOnly bool) processSample {
 	if ok {
 		// Other partial failures (e.g. smaps) do not invalidate I/O.
 		s.missingIO = reader.io == nil
-		s.threads, s.missingThreadIO, err = reader.readThreads(countersOnly)
+		s.threads, s.missingThreadIO, err = reader.readThreads(countersOnly, t.trackThreads)
 		if s.missingThreadIO != nil {
 			softerrors |= 1
 		}

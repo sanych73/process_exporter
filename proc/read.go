@@ -421,6 +421,12 @@ func (p *proccache) GetStatic() (Static, error) {
 // GetCounts reads process counters and guarantees
 // that stat and status are populated in the cache on success.
 func (p *proc) GetCounts() (Counts, int, error) {
+	return p.readCounts(true)
+}
+
+// Only context switches need per-task counters for group metrics.
+// /proc/<pid>/io already includes the I/O of all threads in the process.
+func (p *proc) readCounts(full bool) (Counts, int, error) {
 	stat, err := p.getStat()
 	if err != nil {
 		if err == os.ErrNotExist {
@@ -434,21 +440,24 @@ func (p *proc) GetCounts() (Counts, int, error) {
 		return Counts{}, 0, err
 	}
 
-	io, err := p.getIo()
-	softerrors := 0
-	if err != nil {
-		softerrors++
-	}
-	return Counts{
-		CPUUserTime:           float64(stat.UTime) / userHZ,
-		CPUSystemTime:         float64(stat.STime) / userHZ,
-		ReadBytes:             io.ReadBytes,
-		WriteBytes:            io.WriteBytes,
-		MajorPageFaults:       uint64(stat.MajFlt),
-		MinorPageFaults:       uint64(stat.MinFlt),
+	counts := Counts{
 		CtxSwitchVoluntary:    uint64(status.VoluntaryCtxtSwitches),
 		CtxSwitchNonvoluntary: uint64(status.NonVoluntaryCtxtSwitches),
-	}, softerrors, nil
+	}
+	if !full {
+		return counts, 0, nil
+	}
+	counts.CPUUserTime = float64(stat.UTime) / userHZ
+	counts.CPUSystemTime = float64(stat.STime) / userHZ
+	counts.MajorPageFaults = uint64(stat.MajFlt)
+	counts.MinorPageFaults = uint64(stat.MinFlt)
+	io, err := p.getIo()
+	if err != nil {
+		return counts, 1, nil
+	}
+	counts.ReadBytes = io.ReadBytes
+	counts.WriteBytes = io.WriteBytes
+	return counts, 0, nil
 }
 
 func (p *proc) GetWchan() (string, error) {
@@ -547,7 +556,7 @@ func (p *proc) GetMetrics() (Metrics, int, error) {
 }
 
 func (p *proc) GetThreads() ([]Thread, error) {
-	threads, _, err := p.readThreads(false)
+	threads, _, err := p.readThreads(false, true)
 	return threads, err
 }
 
@@ -561,7 +570,7 @@ func (p *proc) counterMetrics() (Metrics, int, error) {
 }
 
 // missingIO is indexed like threads and allocated only on a failed I/O read.
-func (p *proc) readThreads(countersOnly bool) (threads []Thread, missingIO []bool, err error) {
+func (p *proc) readThreads(countersOnly, trackThreads bool) (threads []Thread, missingIO []bool, err error) {
 	tasks, err := p.fs.AllThreads(p.PID)
 	if err != nil {
 		return nil, nil, err
@@ -574,11 +583,11 @@ func (p *proc) readThreads(countersOnly bool) (threads []Thread, missingIO []boo
 	threads = make([]Thread, 0, len(tasks))
 	for _, task := range tasks {
 		t := proc{proccache{Proc: task, fs: p.fs}}
-		counts, _, err := t.GetCounts()
+		counts, _, err := t.readCounts(trackThreads)
 		if err != nil {
 			continue
 		}
-		if t.io == nil {
+		if trackThreads && t.io == nil {
 			if missingIO == nil {
 				missingIO = make([]bool, len(tasks))
 			}
@@ -590,7 +599,9 @@ func (p *proc) readThreads(countersOnly bool) (threads []Thread, missingIO []boo
 			Counts:   counts,
 		}
 		if !countersOnly {
-			thread.ThreadName = t.stat.Comm
+			if trackThreads {
+				thread.ThreadName = t.stat.Comm
+			}
 			thread.Wchan, _ = t.GetWchan()
 			thread.States, _ = t.GetStates()
 		}
