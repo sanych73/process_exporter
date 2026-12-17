@@ -13,6 +13,14 @@ var benchProcfs = flag.String("bench-procfs", "/proc", "procfs mount or snapshot
 // BenchmarkProcessScan measures a steady-state collection including directory
 // enumeration and grouping, but excluding HTTP and Prometheus serialization.
 func BenchmarkProcessScan(b *testing.B) {
+	benchmarkProcessScan(b, true)
+}
+
+func BenchmarkProcessScanWithoutThreadMetrics(b *testing.B) {
+	benchmarkProcessScan(b, false)
+}
+
+func benchmarkProcessScan(b *testing.B, trackThreads bool) {
 	cfg, err := (config.MatcherRules{{Name: "{{.Comm}}", CmdlineRules: []string{".*"}}}).ToConfig()
 	if err != nil {
 		b.Fatal(err)
@@ -24,7 +32,7 @@ func BenchmarkProcessScan(b *testing.B) {
 				b.Fatal(err)
 			}
 			fs.GatherSMaps = smaps
-			g := NewGrouper(cfg.MatchNamers, true, true, false, 0, false, false)
+			g := NewGrouper(cfg.MatchNamers, true, trackThreads, false, 0, false, false)
 			if _, _, err := g.Update(fs.AllProcs()); err != nil {
 				b.Fatal(err)
 			}
