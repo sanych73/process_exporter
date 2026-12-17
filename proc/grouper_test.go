@@ -239,6 +239,7 @@ func TestGrouperWaitChannels(t *testing.T) {
 		{"leader changed channel", "sleep", []Thread{leader, worker}, msi{"sleep": 1, "poll": 1}},
 		{"task fallback", "", []Thread{leader, worker}, msi{"futex": 1, "poll": 1}},
 		{"only worker readable", "futex", []Thread{worker}, msi{"futex": 1, "poll": 1}},
+		{"invalid UTF-8", "a\xff", []Thread{{ThreadID: ThreadID{Pid: pid + 1}, Wchan: "a\xfe"}}, msi{"a\uFFFD": 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewGrouper(newNamer("app"), true, true, false, 0, false, false)

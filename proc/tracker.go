@@ -25,6 +25,8 @@ type (
 		tracked map[ID]*trackedProc
 		// procIds maps PIDs to process identities for ancestry and PID reuse checks.
 		procIds map[int]pidState
+		// PIDs with missing samples or unresolved ancestry in this scan.
+		unavailable map[int]bool
 		// scan identifies the current pass through the process list.
 		scan uint64
 		// firstUpdateAt is the time the first update was run. It allows to
@@ -59,12 +61,11 @@ type (
 	}
 
 	processSample struct {
-		metrics         Metrics
-		threads         []Thread
-		missingIO       bool
-		missingThreadIO []bool
-		errors          CollectErrors
-		valid           bool
+		threadSnapshot
+		metrics   Metrics
+		missingIO bool
+		errors    CollectErrors
+		valid     bool
 	}
 
 	// Delta is an alias of Counts used to signal that its contents are not
@@ -93,6 +94,7 @@ type (
 		groupName string
 		// grouped is false while a previously grouped process has no matching group.
 		grouped      bool
+		rebase       bool // A failed ungrouped sample left a gap in attribution.
 		threadSample uint64
 		threads      map[ThreadID]trackedThread
 	}
@@ -158,7 +160,7 @@ func (tp *trackedProc) getUpdate(trackThreads bool) Update {
 		States:     tp.metrics.States,
 		Wchans:     tp.wchans,
 	}
-	if trackThreads && len(tp.threads) > 1 {
+	if trackThreads {
 		for _, tt := range tp.threads {
 			if tt.sample != tp.threadSample {
 				continue
@@ -214,11 +216,11 @@ func (tp *trackedProc) updateThreadGauges(pid int, threads []Thread) {
 		}
 		tp.metrics.States.Add(thread.States)
 		if thread.Wchan != "" {
-			tp.wchans[thread.Wchan]++
+			tp.wchans[strings.ToValidUTF8(thread.Wchan, "\uFFFD")]++
 		}
 	}
 	if leader != "" {
-		tp.wchans[leader]++
+		tp.wchans[strings.ToValidUTF8(leader, "\uFFFD")]++
 	}
 }
 
@@ -232,13 +234,16 @@ func (tp *trackedProc) update(pid int, s processSample) {
 	previousThreadSample := tp.threadSample
 	tp.threadSample++
 
-	if len(s.threads) < 2 {
-		if s.metrics.NumThreads <= 1 {
-			tp.threads = nil
+	if len(s.threads) == 0 {
+		if !s.listed && s.metrics.NumThreads > 1 {
+			return // No task directory snapshot; keep the previous baselines.
 		}
-		return
+		if len(s.unreadable) == 0 {
+			tp.threads = nil
+			return
+		}
 	}
-	if tp.threads == nil {
+	if tp.threads == nil && len(s.threads) > 0 {
 		tp.threads = make(map[ThreadID]trackedThread)
 	}
 	for i, thr := range s.threads {
@@ -262,10 +267,12 @@ func (tp *trackedProc) update(pid int, s processSample) {
 		tp.threads[thr.ThreadID] = tt
 	}
 
-	// Keep baselines for threads that an incomplete snapshot may have skipped.
-	if uint64(len(s.threads)) == s.metrics.NumThreads {
+	// stat and the task directory are sampled at different times. A busy
+	// process may never have the same count in both. Prefer the directory
+	// listing, retaining only unreadable tasks across a successful listing.
+	if s.listed || uint64(len(s.threads)) == s.metrics.NumThreads {
 		for id, tt := range tp.threads {
-			if tt.sample != tp.threadSample {
+			if tt.sample != tp.threadSample && !s.unreadable[id.Pid] {
 				delete(tp.threads, id)
 			}
 		}
@@ -278,7 +285,12 @@ func (t *Tracker) sample(p Proc, id ID, countersOnly bool) processSample {
 	if ok {
 		// Usually cached. For a deferred /proc read, verify that the PID
 		// still denotes the process for which we resolved the parent.
-		if current, err := reader.GetProcID(); err != nil || current != id {
+		if current, err := reader.GetProcID(); err != nil {
+			if !processGone(err) {
+				return processSample{errors: CollectErrors{Read: 1}}
+			}
+			return processSample{}
+		} else if current != id {
 			return processSample{}
 		}
 		if countersOnly {
@@ -291,7 +303,7 @@ func (t *Tracker) sample(p Proc, id ID, countersOnly bool) processSample {
 			log.Printf("error reading metrics for %+v: %v", id, err)
 		}
 		var result processSample
-		if err != ErrProcNotExist {
+		if !processGone(err) {
 			result.errors.Read++
 		}
 		return result
@@ -301,8 +313,8 @@ func (t *Tracker) sample(p Proc, id ID, countersOnly bool) processSample {
 	if ok {
 		// Other partial failures (e.g. smaps) do not invalidate I/O.
 		s.missingIO = reader.io == nil
-		s.threads, s.missingThreadIO, err = reader.readThreads(countersOnly, t.trackThreads)
-		if s.missingThreadIO != nil {
+		s.threadSnapshot, err = reader.readThreads(countersOnly, t.trackThreads)
+		if s.partial {
 			softerrors |= 1
 		}
 	} else {
@@ -318,11 +330,18 @@ func (t *Tracker) sample(p Proc, id ID, countersOnly bool) processSample {
 	return s
 }
 
-func (t *Tracker) collect(tracked map[ID]*trackedProc, c candidate, group string, grouped bool, errs *CollectErrors) {
-	last := tracked[c.ID]
+func (t *Tracker) markUnavailable(pid int) {
+	if t.unavailable == nil {
+		t.unavailable = make(map[int]bool)
+	}
+	t.unavailable[pid] = true
+}
+
+func (t *Tracker) collect(c candidate, group string, grouped bool, errs *CollectErrors) {
+	last := t.tracked[c.ID]
 	if !grouped {
 		if !t.shouldRecheck(c.StartTime) {
-			tracked[c.ID] = nil
+			t.tracked[c.ID] = nil
 			return
 		}
 		// Only previously grouped processes need baselines for a possible return.
@@ -339,19 +358,24 @@ func (t *Tracker) collect(tracked map[ID]*trackedProc, c candidate, group string
 	errs.Read += s.errors.Read
 	errs.Partial += s.errors.Partial
 	if !s.valid {
-		delete(tracked, c.ID)
+		t.markUnavailable(c.Pid)
+		if last != nil {
+			last.groupName, last.grouped = group, grouped
+			last.rebase = last.rebase || !grouped
+		}
 		return
 	}
 	first := last == nil
-	if first {
+	reset := !first && last.rebase
+	if first || reset {
 		// A new process started after tracking began contributes its first
 		// valid sample in full, provided I/O is readable at discovery.
 		last = &trackedProc{hasIO: !s.missingIO}
-		tracked[c.ID] = last
+		t.tracked[c.ID] = last
 	}
 	last.static, last.groupName, last.grouped = c.Static, group, grouped
 	last.update(c.Pid, s)
-	if first && !c.StartTime.After(t.firstUpdateAt) {
+	if reset || (first && !c.StartTime.After(t.firstUpdateAt)) {
 		last.lastaccum = Delta{}
 	}
 }
@@ -367,17 +391,26 @@ func (t *Tracker) checkAncestry(c candidate, unmatched map[ID]candidate, errs *C
 	if parent, pending := unmatched[parentID]; pending {
 		t.checkAncestry(parent, unmatched, errs)
 	}
+	if t.unavailable[c.ParentPid] {
+		// Retry this subtree next scan, even without -recheck. A failed
+		// lookup cannot establish that a new child should be ignored.
+		t.markUnavailable(c.Pid)
+		if t.tracked[c.ID] != nil {
+			t.collect(c, "", false, errs)
+		}
+		return
+	}
 	if parent := t.tracked[parentID]; parent != nil && parent.grouped {
 		if t.debug {
 			log.Printf("matched as %q because child of %+v: %+v", parent.groupName, parentID, c.ID)
 		}
-		t.collect(t.tracked, c, parent.groupName, true, errs)
+		t.collect(c, parent.groupName, true, errs)
 		return
 	}
 	if t.debug {
 		log.Printf("ignoring unmatched proc with no matched parent: %+v", c.ID)
 	}
-	t.collect(t.tracked, c, "", false, errs)
+	t.collect(c, "", false, errs)
 }
 
 func (t *Tracker) lookupUid(uid int) string {
@@ -399,7 +432,7 @@ func (t *Tracker) lookupUid(uid int) string {
 
 // discover collects direct matches immediately. Only unmatched children have to
 // wait until the entire process list (including their ancestors) is known.
-func (t *Tracker) discover(iter Iter, newProcs map[ID]*trackedProc, unmatched map[ID]candidate, errs *CollectErrors) {
+func (t *Tracker) discover(iter Iter, unmatched map[ID]candidate, errs *CollectErrors) {
 	p := Proc(iter)
 	stable, canDefer := iter.(currentProcIter)
 	if canDefer {
@@ -407,6 +440,19 @@ func (t *Tracker) discover(iter Iter, newProcs map[ID]*trackedProc, unmatched ma
 	}
 	id, err := p.GetProcID()
 	if err != nil {
+		if !processGone(err) {
+			errs.Read++
+			t.markUnavailable(p.GetPid())
+			// The PID is listed, but we cannot verify its start time yet.
+			// Reuse the baseline only after an exact ID match on a later scan.
+			if old, ok := t.procIds[p.GetPid()]; ok {
+				old.seen = t.scan
+				t.procIds[p.GetPid()] = old
+				if last := t.tracked[old.id]; last != nil && !last.grouped {
+					last.rebase = true
+				}
+			}
+		}
 		if t.debug {
 			log.Printf("error getting proc ID for pid %d: %v", p.GetPid(), err)
 		}
@@ -414,23 +460,18 @@ func (t *Tracker) discover(iter Iter, newProcs map[ID]*trackedProc, unmatched ma
 	}
 	if old, ok := t.procIds[id.Pid]; ok && old.id != id {
 		delete(t.tracked, old.id)
-		delete(newProcs, old.id)
 		delete(unmatched, old.id)
 	}
+	delete(t.unavailable, id.Pid)
 	t.procIds[id.Pid] = pidState{id: id, seen: t.scan}
-	tracked := t.tracked
-	last, known := tracked[id]
-	if !known {
-		tracked = newProcs
-		last, known = tracked[id]
-	}
+	last, known := t.tracked[id]
 	if known && last == nil {
 		return
 	}
 	c := candidate{ID: id, source: p}
 	if last != nil && !t.shouldRecheck(last.static.StartTime) {
 		c.Static = last.static
-		t.collect(tracked, c, last.groupName, last.grouped, errs)
+		t.collect(c, last.groupName, last.grouped, errs)
 		return
 	}
 	c.Static, err = p.GetStatic()
@@ -441,9 +482,12 @@ func (t *Tracker) discover(iter Iter, newProcs map[ID]*trackedProc, unmatched ma
 		if last != nil {
 			// Collection retries status and accounts for any failure itself.
 			c.Static = last.static
-			t.collect(tracked, c, last.groupName, last.grouped, errs)
-		} else if errors.Is(err, errReadStatus) {
-			errs.Read++
+			t.collect(c, last.groupName, last.grouped, errs)
+		} else {
+			t.markUnavailable(id.Pid)
+			if errors.Is(err, errReadStatus) {
+				errs.Read++
+			}
 		}
 		return
 	}
@@ -463,11 +507,11 @@ func (t *Tracker) discover(iter Iter, newProcs map[ID]*trackedProc, unmatched ma
 		if t.debug {
 			log.Printf("matched as %q: %+v", group, id)
 		}
-		t.collect(tracked, c, group, true, errs)
+		t.collect(c, group, true, errs)
 		return
 	}
 	if !t.trackChildren {
-		t.collect(tracked, c, "", false, errs)
+		t.collect(c, "", false, errs)
 		return
 	}
 	if !canDefer {
@@ -487,23 +531,48 @@ func (t *Tracker) discover(iter Iter, newProcs map[ID]*trackedProc, unmatched ma
 // its metrics for existing tracked procs.  Returns nonfatal errors
 // and the status of all tracked procs, or an error if fatal.
 func (t *Tracker) Update(iter Iter) (CollectErrors, []Update, error) {
+	// AllProcs enumerates the whole directory up front. Its iterator's
+	// Close can only report that initial error, so no rollback is needed.
+	if pi, ok := iter.(*procIterator); ok {
+		if pi.err != nil {
+			return CollectErrors{}, nil, fmt.Errorf("Error reading procs: %v", pi.Close())
+		}
+		return t.scanProcs(iter)
+	}
+	// A caller-supplied iterator can fail after yielding some processes.
+	// Commit neither new identities nor counter increments until Close.
+	next := *t
+	next.procIds = maps.Clone(t.procIds)
+	next.tracked = maps.Clone(t.tracked)
+	for id, p := range next.tracked {
+		if p != nil {
+			cloned := *p
+			cloned.threads = maps.Clone(p.threads)
+			next.tracked[id] = &cloned
+		}
+	}
+	errs, updates, err := next.scanProcs(iter)
+	if err == nil {
+		*t = next
+	}
+	return errs, updates, err
+}
+
+func (t *Tracker) scanProcs(iter Iter) (CollectErrors, []Update, error) {
 	if t.firstUpdateAt.IsZero() {
 		t.firstUpdateAt = time.Now()
 	}
 
 	t.scan++
+	t.unavailable = nil
 	var colErrs CollectErrors
-	// Register new processes only after Close succeeds, so a failed scan
-	// cannot consume their first counter increments.
-	newProcs := make(map[ID]*trackedProc)
 	unmatched := make(map[ID]candidate)
 	for iter.Next() {
-		t.discover(iter, newProcs, unmatched, &colErrs)
+		t.discover(iter, unmatched, &colErrs)
 	}
 	if err := iter.Close(); err != nil {
 		return colErrs, nil, fmt.Errorf("Error reading procs: %v", err)
 	}
-	maps.Copy(t.tracked, newProcs)
 	for pid, state := range t.procIds {
 		if state.seen != t.scan {
 			delete(t.tracked, state.id)
@@ -515,8 +584,8 @@ func (t *Tracker) Update(iter Iter) (CollectErrors, []Update, error) {
 	}
 
 	tp := []Update{}
-	for _, tproc := range t.tracked {
-		if tproc != nil && tproc.grouped {
+	for id, tproc := range t.tracked {
+		if tproc != nil && tproc.grouped && !t.unavailable[id.Pid] {
 			tp = append(tp, tproc.getUpdate(t.trackThreads))
 			tproc.wchans = nil // Only the returned update needs this scrape's counts.
 		}
