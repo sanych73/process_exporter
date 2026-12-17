@@ -252,6 +252,31 @@ func TestGrouperWaitChannels(t *testing.T) {
 	}
 }
 
+func TestGrouperWithoutThreadMetrics(t *testing.T) {
+	g := NewGrouper(newNamer("app"), true, false, false, 0, false, false)
+	p := piinfot(1, "app", Counts{CtxSwitchVoluntary: 10}, Memory{}, Filedesc{1, 2}, []Thread{
+		{ThreadID: ThreadID{Pid: 1}, ThreadName: "main", Wchan: "poll"},
+		{ThreadID: ThreadID{Pid: 2}, ThreadName: "worker", Wchan: "futex", States: States{Waiting: 1},
+			Counts: Counts{CtxSwitchVoluntary: 20, CtxSwitchNonvoluntary: 4}},
+	})
+	p.Sleeping = 1
+	rungroup(t, g, procInfoIter(p))
+	p.CtxSwitchVoluntary += 2
+	p.Threads[0].CtxSwitchVoluntary += 2
+	p.Threads[1].CtxSwitchVoluntary += 3
+	p.Threads[1].CtxSwitchNonvoluntary++
+	got := rungroup(t, g, procInfoIter(p))["app"]
+	want := Group{
+		Procs: 1, NumThreads: 2, OldestStartTime: p.StartTime, OpenFDs: 1, WorstFDratio: 0.5,
+		Counts: Counts{CtxSwitchVoluntary: 5, CtxSwitchNonvoluntary: 1},
+		States: States{Sleeping: 1, Waiting: 1},
+		Wchans: map[string]int{"poll": 1, "futex": 1},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("group without thread metrics (-want +got):\n%s", diff)
+	}
+}
+
 func TestGrouperThreads(t *testing.T) {
 	p, n, tm := 1, "g1", time.Unix(0, 0).UTC()
 

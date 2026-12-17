@@ -33,6 +33,9 @@ type (
 		// trackChildren makes Tracker track descendants of procs the
 		// namer wanted tracked.
 		trackChildren bool
+		// Workers still contribute context switches, states and wait channels
+		// when per-thread updates are disabled.
+		trackThreads bool
 		// re-evaluate process matches while the recheck window is open
 		recheck bool
 		// limit rechecks to this much time
@@ -144,7 +147,7 @@ func lessThreadUpdate(x, y ThreadUpdate) bool { return seq.Compare(x, y) < 0 }
 
 func lessCounts(x, y Counts) bool { return seq.Compare(x, y) < 0 }
 
-func (tp *trackedProc) getUpdate() Update {
+func (tp *trackedProc) getUpdate(trackThreads bool) Update {
 	u := Update{
 		GroupName:  tp.groupName,
 		Latest:     tp.lastaccum,
@@ -155,7 +158,7 @@ func (tp *trackedProc) getUpdate() Update {
 		States:     tp.metrics.States,
 		Wchans:     tp.wchans,
 	}
-	if len(tp.threads) > 1 {
+	if trackThreads && len(tp.threads) > 1 {
 		for _, tt := range tp.threads {
 			if tt.sample != tp.threadSample {
 				continue
@@ -173,6 +176,7 @@ func NewTracker(namer common.MatchNamer, trackChildren bool, recheck bool, reche
 		tracked:          make(map[ID]*trackedProc),
 		procIds:          make(map[int]pidState),
 		trackChildren:    trackChildren,
+		trackThreads:     true,
 		recheck:          recheck,
 		recheckTimeLimit: recheckTimeLimit,
 		username:         make(map[int]string),
@@ -513,7 +517,7 @@ func (t *Tracker) Update(iter Iter) (CollectErrors, []Update, error) {
 	tp := []Update{}
 	for _, tproc := range t.tracked {
 		if tproc != nil && tproc.grouped {
-			tp = append(tp, tproc.getUpdate())
+			tp = append(tp, tproc.getUpdate(t.trackThreads))
 			tproc.wchans = nil // Only the returned update needs this scrape's counts.
 		}
 	}
